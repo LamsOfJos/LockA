@@ -25,7 +25,20 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
     origin: corsOrigins(config),
     credentials: true,
   });
-  await app.register(helmet);
+  await app.register(helmet, {
+    frameguard: false,
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", 'https://sdk.minepi.com'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'", 'https://api.minepi.com', 'https://socialchain.app'],
+        frameAncestors: ["'self'", 'https://*.minepi.com', 'https://*.pinet.com'],
+      },
+    },
+  });
   await app.register(rateLimit, {
     max: 120,
     timeWindow: '1 minute',

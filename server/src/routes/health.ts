@@ -4,7 +4,7 @@ export const healthRoutes: FastifyPluginAsync = async (app) => {
   app.get('/health', async () => ({
     status: 'ok',
     service: 'locka-api',
-    network: app.config.STELLAR_NETWORK,
+    network: 'pi-mainnet',
     database: app.db ? 'configured' : 'not_configured',
     uptimeSeconds: Math.round(process.uptime()),
   }));

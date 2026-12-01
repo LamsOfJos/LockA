@@ -2,19 +2,19 @@ import React, { useState, useEffect } from 'react';
 import {
   generateLicenseHash,
   truncateBytes32,
-  truncateAddress,
+  truncateIdentifier,
   getProviderStatusLabel,
   statusToBadgeClass,
   isZeroBytes32,
-  isValidAddress,
+  isValidPiIdentifier,
   isValidHash,
-  parseContractError,
+  parseAppError,
   dateToTimestamp,
 } from '../utils/helpers.js';
 import { ProviderTypes, RecordScopes } from '../utils/constants.js';
 import { LoadingCard, InfoRow, CopyableHash } from './PatientPortal.jsx';
 
-export function ProviderPortal({ account, contracts, toast }) {
+export function ProviderPortal({ account, service, toast }) {
   const [tab, setTab] = useState('profile');
 
   if (!account) {
@@ -22,8 +22,8 @@ export function ProviderPortal({ account, contracts, toast }) {
       <div className="max-w-7xl mx-auto px-4 py-8">
         <div className="glass rounded-xl p-12 text-center">
           <div className="text-4xl mb-4">✚</div>
-          <h2 className="text-lg font-semibold text-white mb-2">Connect a Wallet to Access the Provider Portal</h2>
-          <p className="text-slate-400 text-sm">Connect Freighter or continue with a demo account.</p>
+          <h2 className="text-lg font-semibold text-white mb-2">Sign in with Pi to Access the Provider Portal</h2>
+          <p className="text-slate-400 text-sm">Authenticate in Pi Browser to access provider tools.</p>
         </div>
       </div>
     );
@@ -50,19 +50,19 @@ export function ProviderPortal({ account, contracts, toast }) {
           </button>
         ))}
       </div>
-      {tab === 'profile' && <ProviderProfile account={account} contracts={contracts} toast={toast} />}
+      {tab === 'profile' && <ProviderProfile account={account} service={service} toast={toast} />}
       {tab === 'register' && (
-        <RegisterProvider account={account} contracts={contracts} toast={toast} onRegistered={() => setTab('profile')} />
+        <RegisterProvider account={account} service={service} toast={toast} onRegistered={() => setTab('profile')} />
       )}
-      {tab === 'records' && <IssuedRecords account={account} contracts={contracts} toast={toast} />}
-      {tab === 'request' && <RequestAccess account={account} contracts={contracts} toast={toast} />}
-      {tab === 'access' && <ProviderAccessRequests account={account} contracts={contracts} toast={toast} />}
+      {tab === 'records' && <IssuedRecords account={account} service={service} toast={toast} />}
+      {tab === 'request' && <RequestAccess account={account} service={service} toast={toast} />}
+      {tab === 'access' && <ProviderAccessRequests account={account} service={service} toast={toast} />}
     </div>
   );
 }
 
 // ── Provider Profile ──────────────────────────────────────
-function ProviderProfile({ account, contracts, toast }) {
+function ProviderProfile({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [providerId, setProviderId] = useState(null);
   const [status, setStatus] = useState(null);
@@ -76,17 +76,17 @@ function ProviderProfile({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const pid = await contracts.getProviderIdByWallet(account);
+      const pid = await service.getProviderIdByAccount(account);
       if (!isZeroBytes32(pid)) {
         setProviderId(pid);
-        const [s, v] = await Promise.all([contracts.getProviderStatus(pid), contracts.isProviderVerified(pid)]);
+        const [s, v] = await Promise.all([service.getProviderStatus(pid), service.isProviderVerified(pid)]);
         setStatus(Number(s));
         setIsVerified(v);
       } else {
         setProviderId(null);
       }
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -109,7 +109,7 @@ function ProviderProfile({ account, contracts, toast }) {
       <div className="section-header">Provider Profile</div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <InfoRow label="Provider ID" value={truncateBytes32(providerId)} mono copyValue={providerId} />
-        <InfoRow label="Wallet" value={truncateAddress(account)} mono copyValue={account} />
+        <InfoRow label="Pi UID" value={truncateIdentifier(account)} mono copyValue={account} />
         <div>
           <div className="text-xs text-slate-500 mb-1">Status</div>
           <span className={`badge ${statusToBadgeClass(status, 'provider')}`}>
@@ -142,7 +142,7 @@ function ProviderProfile({ account, contracts, toast }) {
 }
 
 // ── Register Provider ─────────────────────────────────────
-function RegisterProvider({ account, contracts, toast, onRegistered }) {
+function RegisterProvider({ account, service, toast, onRegistered }) {
   const [providerType, setProviderType] = useState(0);
   const [licenseInput, setLicenseInput] = useState('');
   const [licenseHash, setLicenseHash] = useState('');
@@ -155,7 +155,7 @@ function RegisterProvider({ account, contracts, toast, onRegistered }) {
       setLicenseHash(await generateLicenseHash(licenseInput || `${account}-${Date.now()}`));
       setAutoGenerated(true);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     }
   }
 
@@ -170,14 +170,14 @@ function RegisterProvider({ account, contracts, toast, onRegistered }) {
     }
     setLoading(true);
     try {
-      const receipt = await contracts.registerProvider(providerType, licenseHash, country.trim());
+      const receipt = await service.registerProvider(providerType, licenseHash, country.trim());
       toast.success('Provider registered! Awaiting admin verification.', {
         title: 'Registered!',
         txHash: receipt?.hash,
       });
       onRegistered();
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Registration Failed' });
+      toast.error(parseAppError(err), { title: 'Registration Failed' });
     } finally {
       setLoading(false);
     }
@@ -187,7 +187,7 @@ function RegisterProvider({ account, contracts, toast, onRegistered }) {
     <div className="glass rounded-xl p-6 max-w-xl">
       <div className="section-header">Register as Healthcare Provider</div>
       <p className="text-sm text-slate-400 mb-6">
-        Register your healthcare organization on Stellar. Your registration will be reviewed by an admin
+        Register your healthcare organization on Pi. Your registration will be reviewed by an admin
         before activation.
       </p>
       <div className="space-y-4">
@@ -262,7 +262,7 @@ function RegisterProvider({ account, contracts, toast, onRegistered }) {
 }
 
 // ── Issued Records ────────────────────────────────────────
-function IssuedRecords({ account, contracts, toast }) {
+function IssuedRecords({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [recordIds, setRecordIds] = useState([]);
   const [recordDetails, setRecordDetails] = useState({});
@@ -277,21 +277,21 @@ function IssuedRecords({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const pid = await contracts.getProviderIdByWallet(account);
+      const pid = await service.getProviderIdByAccount(account);
       if (isZeroBytes32(pid)) {
         setLoading(false);
         return;
       }
       setProviderId(pid);
-      const ids = await contracts.getProviderRecordIds(pid);
+      const ids = await service.getProviderRecordIds(pid);
       setRecordIds(ids);
       const details = {};
       for (const rid of ids) {
         try {
           const [status, passportId, isValid] = await Promise.all([
-            contracts.getRecordStatus(rid),
-            contracts.getRecordPassportId(rid),
-            contracts.isRecordValid(rid),
+            service.getRecordStatus(rid),
+            service.getRecordPassportId(rid),
+            service.isRecordValid(rid),
           ]);
           details[rid] = { status: Number(status), passportId, isValid };
         } catch (_) {
@@ -300,7 +300,7 @@ function IssuedRecords({ account, contracts, toast }) {
       }
       setRecordDetails(details);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -309,11 +309,11 @@ function IssuedRecords({ account, contracts, toast }) {
   async function handleUpdateStatus(recordId, newStatus) {
     setUpdatingStatus((prev) => ({ ...prev, [recordId]: true }));
     try {
-      await contracts.updateRecordStatus(recordId, newStatus);
+      await service.updateRecordStatus(recordId, newStatus);
       toast.success('Record status updated!');
       await load();
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setUpdatingStatus((prev) => ({ ...prev, [recordId]: false }));
     }
@@ -396,9 +396,9 @@ function IssuedRecords({ account, contracts, toast }) {
 }
 
 // ── Request Access ────────────────────────────────────────
-function RequestAccess({ account, contracts, toast }) {
+function RequestAccess({ account, service, toast }) {
   const [passportIdInput, setPassportIdInput] = useState('');
-  const [patientWallet, setPatientWallet] = useState('');
+  const [patientAccountId, setPatientAccountId] = useState('');
   const [recordScope, setRecordScope] = useState(0);
   const [expiryDate, setExpiryDate] = useState('');
   const [loading, setLoading] = useState(false);
@@ -408,10 +408,10 @@ function RequestAccess({ account, contracts, toast }) {
   useEffect(() => {
     async function checkProvider() {
       try {
-        const pid = await contracts.getProviderIdByWallet(account);
+        const pid = await service.getProviderIdByAccount(account);
         if (!isZeroBytes32(pid)) {
           setProviderId(pid);
-          setIsVerified(await contracts.isProviderVerified(pid));
+          setIsVerified(await service.isProviderVerified(pid));
         }
       } catch (_) {
         /* optional */
@@ -426,8 +426,8 @@ function RequestAccess({ account, contracts, toast }) {
       toast.error('Invalid passport ID');
       return;
     }
-    if (!isValidAddress(patientWallet)) {
-      toast.error('Enter a valid patient Stellar account address (starts with G)');
+    if (!isValidPiIdentifier(patientAccountId)) {
+      toast.error('Enter the patient Pi UID');
       return;
     }
     if (!expiryDate) {
@@ -445,10 +445,10 @@ function RequestAccess({ account, contracts, toast }) {
     }
     setLoading(true);
     try {
-      const receipt = await contracts.requestAccess(
+      const receipt = await service.requestAccess(
         passportIdInput,
         providerId,
-        patientWallet.trim(),
+        patientAccountId.trim(),
         recordScope,
         expiresAt,
       );
@@ -457,10 +457,10 @@ function RequestAccess({ account, contracts, toast }) {
         txHash: receipt?.hash,
       });
       setPassportIdInput('');
-      setPatientWallet('');
+      setPatientAccountId('');
       setExpiryDate('');
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Request Failed' });
+      toast.error(parseAppError(err), { title: 'Request Failed' });
     } finally {
       setLoading(false);
     }
@@ -499,14 +499,14 @@ function RequestAccess({ account, contracts, toast }) {
         </div>
         <div>
           <label className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-2 block">
-            Patient Wallet Address
+            Patient Pi UID
           </label>
           <input
             type="text"
             className="input-field"
-            placeholder="G... patient Stellar account"
-            value={patientWallet}
-            onChange={(e) => setPatientWallet(e.target.value)}
+            placeholder="Pi UID"
+            value={patientAccountId}
+            onChange={(e) => setPatientAccountId(e.target.value)}
             spellCheck={false}
           />
         </div>
@@ -547,7 +547,7 @@ function RequestAccess({ account, contracts, toast }) {
         )}
         <button
           onClick={handleRequestAccess}
-          disabled={loading || !passportIdInput || !patientWallet || !expiryDate}
+          disabled={loading || !passportIdInput || !patientAccountId || !expiryDate}
           className="btn-primary w-full py-3 rounded-lg text-sm flex items-center justify-center gap-2"
         >
           {loading ? (
@@ -565,7 +565,7 @@ function RequestAccess({ account, contracts, toast }) {
 }
 
 // ── Provider Access Requests ──────────────────────────────
-function ProviderAccessRequests({ account, contracts, toast }) {
+function ProviderAccessRequests({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [providerId, setProviderId] = useState(null);
   const [accessIds, setAccessIds] = useState([]);
@@ -580,18 +580,18 @@ function ProviderAccessRequests({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const pid = await contracts.getProviderIdByWallet(account);
+      const pid = await service.getProviderIdByAccount(account);
       if (isZeroBytes32(pid)) {
         setLoading(false);
         return;
       }
       setProviderId(pid);
-      const ids = await contracts.getProviderAccessIds(pid);
+      const ids = await service.getProviderAccessIds(pid);
       setAccessIds(ids);
       const details = {};
       for (const aid of ids) {
         try {
-          const detail = await contracts.getAccessDetails(aid);
+          const detail = await service.getAccessDetails(aid);
           details[aid] = { status: detail?.status };
         } catch (_) {
           /* optional */
@@ -599,7 +599,7 @@ function ProviderAccessRequests({ account, contracts, toast }) {
       }
       setAccessDetails(details);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -608,11 +608,11 @@ function ProviderAccessRequests({ account, contracts, toast }) {
   async function handleRevoke(accessId) {
     setActionLoading((prev) => ({ ...prev, [accessId]: true }));
     try {
-      await contracts.revokeAccess(accessId);
+      await service.revokeAccess(accessId);
       toast.success('Access revoked');
       await load();
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setActionLoading((prev) => ({ ...prev, [accessId]: false }));
     }

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "LockA Medical Passport patient and provider client for Stellar Testnet",
+  "description": "LockA Medical Passport patient and provider client for Pi Network",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -11,7 +11,6 @@
     "lint": "eslint . --ext js,jsx --max-warnings 0"
   },
   "dependencies": {
-    "@stellar/freighter-api": "^3.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

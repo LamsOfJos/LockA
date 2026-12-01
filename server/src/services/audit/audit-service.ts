@@ -1,7 +1,7 @@
 import type { Database } from '../../db/pool.js';
 
 export interface AuditEventInput {
-  actorAddress?: string;
+  actorUid?: string;
   passportId?: string;
   providerId?: string;
   accessId?: number;
@@ -28,7 +28,7 @@ export class PostgresAuditService implements AuditService {
     await this.db.query(
       `
         INSERT INTO audit_logs (
-          actor_address,
+          actor_uid,
           passport_id,
           provider_id,
           access_id,
@@ -42,7 +42,7 @@ export class PostgresAuditService implements AuditService {
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
       `,
       [
-        input.actorAddress ?? null,
+        input.actorUid ?? null,
         input.passportId ?? null,
         input.providerId ?? null,
         input.accessId ?? null,

@@ -2,16 +2,16 @@ import React, { useState, useEffect } from 'react';
 import {
   generateIdentityHash,
   truncateBytes32,
-  truncateAddress,
+  truncateIdentifier,
   copyToClipboard,
   getPassportStatusLabel,
   statusToBadgeClass,
-  isValidAddress,
+  isValidPiIdentifier,
   isValidHash,
-  parseContractError,
+  parseAppError,
 } from '../utils/helpers.js';
 
-export function PatientPortal({ account, contracts, toast }) {
+export function PatientPortal({ account, service, toast }) {
   const [tab, setTab] = useState('passport');
 
   if (!account) {
@@ -19,8 +19,8 @@ export function PatientPortal({ account, contracts, toast }) {
       <div className="max-w-7xl mx-auto px-4 py-8">
         <div className="glass rounded-xl p-12 text-center">
           <div className="text-4xl mb-4">♥</div>
-          <h2 className="text-lg font-semibold text-white mb-2">Connect a Wallet to Access the Patient Portal</h2>
-          <p className="text-slate-400 text-sm">Connect Freighter or continue with a demo account.</p>
+          <h2 className="text-lg font-semibold text-white mb-2">Sign in with Pi to Access the Patient Portal</h2>
+          <p className="text-slate-400 text-sm">Authenticate in Pi Browser to access your patient profile.</p>
         </div>
       </div>
     );
@@ -44,24 +44,24 @@ export function PatientPortal({ account, contracts, toast }) {
           </button>
         ))}
       </div>
-      {tab === 'passport' && <PassportView account={account} contracts={contracts} toast={toast} />}
+      {tab === 'passport' && <PassportView account={account} service={service} toast={toast} />}
       {tab === 'register' && (
-        <RegisterPatient account={account} contracts={contracts} toast={toast} onRegistered={() => setTab('passport')} />
+        <RegisterPatient account={account} service={service} toast={toast} onRegistered={() => setTab('passport')} />
       )}
-      {tab === 'records' && <MyRecords account={account} contracts={contracts} toast={toast} />}
-      {tab === 'consent' && <ConsentManagement account={account} contracts={contracts} toast={toast} />}
+      {tab === 'records' && <MyRecords account={account} service={service} toast={toast} />}
+      {tab === 'consent' && <ConsentManagement account={account} service={service} toast={toast} />}
     </div>
   );
 }
 
 // ── Passport View ─────────────────────────────────────────
-function PassportView({ account, contracts, toast }) {
+function PassportView({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [passportId, setPassportId] = useState(null);
   const [status, setStatus] = useState(null);
   const [isRegistered, setIsRegistered] = useState(false);
   const [updatingRecovery, setUpdatingRecovery] = useState(false);
-  const [newRecovery, setNewRecovery] = useState('');
+  const [newRecoveryPiUid, setNewRecoveryPiUid] = useState('');
 
   useEffect(() => {
     load();
@@ -71,32 +71,32 @@ function PassportView({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const registered = await contracts.isWalletRegistered(account);
+      const registered = await service.isAccountRegistered(account);
       setIsRegistered(registered);
       if (registered) {
-        const pid = await contracts.getPassportIdByWallet(account);
+        const pid = await service.getPassportIdByAccount(account);
         setPassportId(pid);
-        setStatus(Number(await contracts.getPassportStatus(pid)));
+        setStatus(Number(await service.getPassportStatus(pid)));
       }
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
   }
 
   async function handleUpdateRecovery() {
-    if (!isValidAddress(newRecovery)) {
-      toast.error('Enter a valid Stellar account address (starts with G)');
+    if (!isValidPiIdentifier(newRecoveryPiUid)) {
+      toast.error('Enter a valid Pi username or UID');
       return;
     }
     setUpdatingRecovery(true);
     try {
-      await contracts.updateRecoveryAddress(passportId, newRecovery.trim());
-      toast.success('Recovery address updated!', { title: 'Success' });
-      setNewRecovery('');
+      await service.updateRecoveryPiUid(passportId, newRecoveryPiUid.trim());
+      toast.success('Recovery Pi UID updated!', { title: 'Success' });
+      setNewRecoveryPiUid('');
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Transaction Failed' });
+      toast.error(parseAppError(err), { title: 'Transaction Failed' });
     } finally {
       setUpdatingRecovery(false);
     }
@@ -120,7 +120,7 @@ function PassportView({ account, contracts, toast }) {
         <div className="section-header">Passport Details</div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <InfoRow label="Passport ID" value={truncateBytes32(passportId)} mono copyValue={passportId} />
-          <InfoRow label="Wallet" value={truncateAddress(account)} mono copyValue={account} />
+          <InfoRow label="Pi UID" value={truncateIdentifier(account)} mono copyValue={account} />
           <div>
             <div className="text-xs text-slate-500 mb-1">Status</div>
             <span className={`badge ${statusToBadgeClass(status, 'passport')}`}>
@@ -131,26 +131,26 @@ function PassportView({ account, contracts, toast }) {
               {getPassportStatusLabel(status)}
             </span>
           </div>
-          <InfoRow label="Network" value="Stellar Testnet (Soroban)" />
+          <InfoRow label="Network" value="Pi Network" />
         </div>
       </div>
       <div className="glass rounded-xl p-6">
-        <div className="section-header">Recovery Address</div>
+        <div className="section-header">Recovery Pi UID</div>
         <p className="text-sm text-slate-400 mb-4">
-          Update the backup Stellar account that can recover your passport.
+          Update the backup Pi UID that can recover your passport.
         </p>
         <div className="flex gap-3 flex-wrap">
           <input
             type="text"
             className="input-field flex-1 min-w-0"
-            placeholder="G... new recovery account"
-            value={newRecovery}
-            onChange={(e) => setNewRecovery(e.target.value)}
+            placeholder="New backup Pi UID"
+            value={newRecoveryPiUid}
+            onChange={(e) => setNewRecoveryPiUid(e.target.value)}
             spellCheck={false}
           />
           <button
             onClick={handleUpdateRecovery}
-            disabled={updatingRecovery || !newRecovery}
+            disabled={updatingRecovery || !newRecoveryPiUid}
             className="btn-primary px-4 py-2 rounded-lg text-sm flex items-center gap-2 flex-shrink-0"
           >
             {updatingRecovery ? (
@@ -169,9 +169,9 @@ function PassportView({ account, contracts, toast }) {
 }
 
 // ── Register Patient ──────────────────────────────────────
-function RegisterPatient({ account, contracts, toast, onRegistered }) {
+function RegisterPatient({ account, service, toast, onRegistered }) {
   const [identityHash, setIdentityHash] = useState('');
-  const [recoveryAddress, setRecoveryAddress] = useState('');
+  const [recoveryPiUid, setRecoveryPiUid] = useState('');
   const [loading, setLoading] = useState(false);
   const [autoGenerated, setAutoGenerated] = useState(false);
 
@@ -180,7 +180,7 @@ function RegisterPatient({ account, contracts, toast, onRegistered }) {
       setIdentityHash(await generateIdentityHash(account));
       setAutoGenerated(true);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     }
   }
 
@@ -189,17 +189,17 @@ function RegisterPatient({ account, contracts, toast, onRegistered }) {
       toast.error('Invalid identity commitment — must be a 32-byte hex string');
       return;
     }
-    if (!isValidAddress(recoveryAddress)) {
-      toast.error('Enter a valid Stellar account address (starts with G)');
+    if (!isValidPiIdentifier(recoveryPiUid)) {
+      toast.error('Enter a valid backup Pi UID');
       return;
     }
     setLoading(true);
     try {
-      const receipt = await contracts.registerPatient(identityHash, recoveryAddress.trim());
+      const receipt = await service.registerPatient(identityHash, recoveryPiUid.trim());
       toast.success('Patient passport registered!', { title: 'Registered!', txHash: receipt?.hash });
       onRegistered();
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Registration Failed' });
+      toast.error(parseAppError(err), { title: 'Registration Failed' });
     } finally {
       setLoading(false);
     }
@@ -209,7 +209,7 @@ function RegisterPatient({ account, contracts, toast, onRegistered }) {
     <div className="glass rounded-xl p-6 max-w-xl">
       <div className="section-header">Register Patient Passport</div>
       <p className="text-sm text-slate-400 mb-6">
-        Create your patient-controlled health identity on Stellar Testnet.
+        Create your patient-controlled health identity on Pi Network.
       </p>
       <div className="space-y-4">
         <div>
@@ -232,30 +232,30 @@ function RegisterPatient({ account, contracts, toast, onRegistered }) {
               Auto-Generate
             </button>
           </div>
-          {autoGenerated && <p className="text-xs text-green-400 mt-1">✓ Generated from your wallet address + timestamp</p>}
+          {autoGenerated && <p className="text-xs text-green-400 mt-1">✓ Generated from your Pi UID and timestamp</p>}
           <p className="text-xs text-slate-500 mt-1">
             A SHA-256 commitment that identifies your passport without revealing personal data.
           </p>
         </div>
         <div>
           <label className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-2 block">
-            Recovery Address
+            Recovery Pi UID
           </label>
           <input
             type="text"
             className="input-field"
-            placeholder="G... recovery Stellar account"
-            value={recoveryAddress}
-            onChange={(e) => setRecoveryAddress(e.target.value)}
+            placeholder="Pi UID for recovery"
+            value={recoveryPiUid}
+            onChange={(e) => setRecoveryPiUid(e.target.value)}
             spellCheck={false}
           />
           <p className="text-xs text-slate-500 mt-1">
-            A backup Stellar account that can recover your passport. It can be updated later.
+            A backup Pi UID that can recover your passport. It can be updated later.
           </p>
         </div>
         <button
           onClick={handleRegister}
-          disabled={loading || !identityHash || !recoveryAddress}
+          disabled={loading || !identityHash || !recoveryPiUid}
           className="btn-primary w-full py-3 rounded-lg text-sm flex items-center justify-center gap-2"
         >
           {loading ? (
@@ -273,7 +273,7 @@ function RegisterPatient({ account, contracts, toast, onRegistered }) {
 }
 
 // ── My Records ────────────────────────────────────────────
-function MyRecords({ account, contracts, toast }) {
+function MyRecords({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [recordIds, setRecordIds] = useState([]);
   const [recordDetails, setRecordDetails] = useState({});
@@ -289,22 +289,22 @@ function MyRecords({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const registered = await contracts.isWalletRegistered(account);
+      const registered = await service.isAccountRegistered(account);
       if (!registered) {
         setLoading(false);
         return;
       }
-      const pid = await contracts.getPassportIdByWallet(account);
+      const pid = await service.getPassportIdByAccount(account);
       setPassportId(pid);
-      const ids = await contracts.getPatientRecordIds(pid);
+      const ids = await service.getPatientRecordIds(pid);
       setRecordIds(ids);
       const details = {};
       for (const rid of ids) {
         try {
           const [status, providerId, isValid] = await Promise.all([
-            contracts.getRecordStatus(rid),
-            contracts.getRecordProviderId(rid),
-            contracts.isRecordValid(rid),
+            service.getRecordStatus(rid),
+            service.getRecordProviderId(rid),
+            service.isRecordValid(rid),
           ]);
           details[rid] = { status: Number(status), providerId, isValid };
         } catch (_) {
@@ -313,7 +313,7 @@ function MyRecords({ account, contracts, toast }) {
       }
       setRecordDetails(details);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -327,11 +327,11 @@ function MyRecords({ account, contracts, toast }) {
     }
     setVerifyState((prev) => ({ ...prev, [recordId]: 'loading' }));
     try {
-      const result = await contracts.verifyRecordHash(recordId, hash);
+      const result = await service.verifyRecordHash(recordId, hash);
       setVerifyState((prev) => ({ ...prev, [recordId]: result ? 'valid' : 'invalid' }));
     } catch (err) {
       setVerifyState((prev) => ({ ...prev, [recordId]: 'error' }));
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     }
   }
 
@@ -421,7 +421,7 @@ function MyRecords({ account, contracts, toast }) {
 }
 
 // ── Consent Management ────────────────────────────────────
-function ConsentManagement({ account, contracts, toast }) {
+function ConsentManagement({ account, service, toast }) {
   const [loading, setLoading] = useState(true);
   const [passportId, setPassportId] = useState(null);
   const [accessIds, setAccessIds] = useState([]);
@@ -436,19 +436,19 @@ function ConsentManagement({ account, contracts, toast }) {
   async function load() {
     setLoading(true);
     try {
-      const registered = await contracts.isWalletRegistered(account);
+      const registered = await service.isAccountRegistered(account);
       if (!registered) {
         setLoading(false);
         return;
       }
-      const pid = await contracts.getPassportIdByWallet(account);
+      const pid = await service.getPassportIdByAccount(account);
       setPassportId(pid);
-      const ids = await contracts.getPatientAccessIds(pid);
+      const ids = await service.getPatientAccessIds(pid);
       setAccessIds(ids);
       const details = {};
       for (const aid of ids) {
         try {
-          const detail = await contracts.getAccessDetails(aid);
+          const detail = await service.getAccessDetails(aid);
           details[aid] = { status: detail?.status };
         } catch (_) {
           /* optional */
@@ -456,7 +456,7 @@ function ConsentManagement({ account, contracts, toast }) {
       }
       setAccessDetails(details);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -465,13 +465,13 @@ function ConsentManagement({ account, contracts, toast }) {
   async function handleAction(accessId, action) {
     setActionLoading((prev) => ({ ...prev, [accessId]: action }));
     try {
-      if (action === 'approve') await contracts.approveAccess(accessId);
-      if (action === 'reject') await contracts.rejectAccess(accessId);
-      if (action === 'revoke') await contracts.revokeAccess(accessId);
+      if (action === 'approve') await service.approveAccess(accessId);
+      if (action === 'reject') await service.rejectAccess(accessId);
+      if (action === 'revoke') await service.revokeAccess(accessId);
       toast.success(`Access ${action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revoked'} successfully!`);
       await load();
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Action Failed' });
+      toast.error(parseAppError(err), { title: 'Action Failed' });
     } finally {
       setActionLoading((prev) => ({ ...prev, [accessId]: null }));
     }

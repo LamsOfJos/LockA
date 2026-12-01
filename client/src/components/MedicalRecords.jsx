@@ -5,12 +5,12 @@ import {
   statusToBadgeClass,
   isZeroBytes32,
   isValidHash,
-  parseContractError,
+  parseAppError,
   randomHex32,
 } from '../utils/helpers.js';
 import { RecordTypes } from '../utils/constants.js';
 
-export function MedicalRecords({ account, contracts, toast }) {
+export function MedicalRecords({ account, service, toast }) {
   const [tab, setTab] = useState('add');
 
   return (
@@ -18,7 +18,7 @@ export function MedicalRecords({ account, contracts, toast }) {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-white mb-1">Medical Records</h1>
         <p className="text-slate-400 text-sm">
-          Add, lookup, and verify tamper-proof record commitments on Stellar
+          Add, lookup, and verify tamper-proof record commitments on Pi
         </p>
       </div>
       <div className="flex gap-2 mb-6 flex-wrap">
@@ -32,15 +32,15 @@ export function MedicalRecords({ account, contracts, toast }) {
           </button>
         ))}
       </div>
-      {tab === 'add' && <AddRecord account={account} contracts={contracts} toast={toast} />}
-      {tab === 'lookup' && <LookupRecord contracts={contracts} toast={toast} />}
-      {tab === 'verify' && <VerifyHash contracts={contracts} toast={toast} />}
+      {tab === 'add' && <AddRecord account={account} service={service} toast={toast} />}
+      {tab === 'lookup' && <LookupRecord service={service} toast={toast} />}
+      {tab === 'verify' && <VerifyHash service={service} toast={toast} />}
     </div>
   );
 }
 
 // ── Add Record ────────────────────────────────────────────
-function AddRecord({ account, contracts, toast }) {
+function AddRecord({ account, service, toast }) {
   const [passportId, setPassportId] = useState('');
   const [providerId, setProviderId] = useState('');
   const [autoProviderId, setAutoProviderId] = useState('');
@@ -54,10 +54,10 @@ function AddRecord({ account, contracts, toast }) {
     if (!account) return;
     async function checkProvider() {
       try {
-        const verified = await contracts.isWalletVerifiedProvider(account);
+        const verified = await service.isAccountVerifiedProvider(account);
         setIsVerifiedProvider(verified);
         if (verified) {
-          const pid = await contracts.getProviderIdByWallet(account);
+          const pid = await service.getProviderIdByAccount(account);
           if (!isZeroBytes32(pid)) {
             setAutoProviderId(pid);
             setProviderId(pid);
@@ -95,8 +95,8 @@ function AddRecord({ account, contracts, toast }) {
     }
     setLoading(true);
     try {
-      const receipt = await contracts.addRecord(passportId, providerId, recordType, encryptedFileHash, storagePointerHash);
-      toast.success('Record commitment added to Stellar!', {
+      const receipt = await service.addRecord(passportId, providerId, recordType, encryptedFileHash, storagePointerHash);
+      toast.success('Record commitment added to Pi!', {
         title: 'Record Added',
         txHash: receipt?.hash,
       });
@@ -104,7 +104,7 @@ function AddRecord({ account, contracts, toast }) {
       setEncryptedFileHash('');
       setStoragePointerHash('');
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Failed to Add Record' });
+      toast.error(parseAppError(err), { title: 'Failed to Add Record' });
     } finally {
       setLoading(false);
     }
@@ -113,7 +113,7 @@ function AddRecord({ account, contracts, toast }) {
   if (!account)
     return (
       <div className="glass rounded-xl p-8 text-center">
-        <p className="text-slate-400">Connect your wallet to add medical records.</p>
+        <p className="text-slate-400">Sign in with Pi to add medical records.</p>
       </div>
     );
 
@@ -129,8 +129,8 @@ function AddRecord({ account, contracts, toast }) {
         </div>
       )}
       <p className="text-sm text-slate-400 mb-6">
-        Records store encrypted file commitments on Stellar. Actual files stay off-chain (IPFS or secure
-        storage); only the hash is anchored to the Soroban contract.
+        Records store encrypted file commitments on Pi. Actual files stay off-chain (IPFS or secure
+        storage); only the hash is recorded in this browser prototype.
       </p>
       <div className="space-y-4">
         <div>
@@ -226,7 +226,7 @@ function AddRecord({ account, contracts, toast }) {
 }
 
 // ── Lookup Record ─────────────────────────────────────────
-function LookupRecord({ contracts, toast }) {
+function LookupRecord({ service, toast }) {
   const [recordId, setRecordId] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
@@ -240,14 +240,14 @@ function LookupRecord({ contracts, toast }) {
     setResult(null);
     try {
       const [status, passportId, providerId, isValid] = await Promise.all([
-        contracts.getRecordStatus(recordId),
-        contracts.getRecordPassportId(recordId),
-        contracts.getRecordProviderId(recordId),
-        contracts.isRecordValid(recordId),
+        service.getRecordStatus(recordId),
+        service.getRecordPassportId(recordId),
+        service.getRecordProviderId(recordId),
+        service.isRecordValid(recordId),
       ]);
       setResult({ recordId, status: Number(status), passportId, providerId, isValid });
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Lookup Failed' });
+      toast.error(parseAppError(err), { title: 'Lookup Failed' });
     } finally {
       setLoading(false);
     }
@@ -321,7 +321,7 @@ function LookupRecord({ contracts, toast }) {
 }
 
 // ── Verify Hash ───────────────────────────────────────────
-function VerifyHash({ contracts, toast }) {
+function VerifyHash({ service, toast }) {
   const [recordId, setRecordId] = useState('');
   const [fileHash, setFileHash] = useState('');
   const [loading, setLoading] = useState(false);
@@ -339,10 +339,10 @@ function VerifyHash({ contracts, toast }) {
     setLoading(true);
     setResult(null);
     try {
-      const ok = await contracts.verifyRecordHash(recordId, fileHash);
+      const ok = await service.verifyRecordHash(recordId, fileHash);
       setResult(ok ? 'valid' : 'invalid');
     } catch (err) {
-      toast.error(parseContractError(err), { title: 'Verification Failed' });
+      toast.error(parseAppError(err), { title: 'Verification Failed' });
     } finally {
       setLoading(false);
     }

@@ -5,51 +5,37 @@ import { PatientPortal } from './components/PatientPortal.jsx';
 import { ProviderPortal } from './components/ProviderPortal.jsx';
 import { MedicalRecords } from './components/MedicalRecords.jsx';
 import { Toast, useToast } from './components/Toast.jsx';
-import { useStellarWallet } from './hooks/useStellarWallet.js';
-import { createLockaService, resetDemoState } from './services/lockaService.js';
-import {
-  CONTRACT_DOCS,
-  DEFAULT_CONTRACTS,
-  EXPLORER_URL,
-  NETWORK_NAME,
-  SOROBAN_RPC_URL,
-  HORIZON_URL,
-  getContractIds,
-  saveContractIds,
-} from './utils/constants.js';
+import { usePiAuth } from './hooks/usePiAuth.js';
+import { createLockaStore, resetPrototypeState } from './services/lockaService.js';
 import {
   getProviderStatusLabel,
   getProviderTypeLabel,
-  parseContractError,
+  parseAppError,
   statusToBadgeClass,
-  truncateAddress,
+  truncateIdentifier,
 } from './utils/helpers.js';
 
 export default function App() {
   const [page, setPage] = useState('dashboard');
   const { toasts, toast, removeToast } = useToast();
-  const wallet = useStellarWallet();
-  const contracts = useMemo(() => createLockaService(wallet.account), [wallet.account]);
+  const piAuth = usePiAuth();
+  const service = useMemo(() => createLockaStore(piAuth.account), [piAuth.account]);
 
   const sharedProps = {
-    account: wallet.account,
-    walletType: wallet.walletType,
-    contracts,
+    account: piAuth.account,
+    service,
     toast,
   };
 
   return (
     <div className="min-h-screen" style={{ background: 'linear-gradient(135deg,#050810 0%,#0a0f1e 50%,#050c1a 100%)' }}>
       <Navbar
-        account={wallet.account}
-        walletType={wallet.walletType}
-        isConnecting={wallet.isConnecting}
-        isCorrectNetwork={wallet.isCorrectNetwork}
-        freighterAvailable={wallet.freighterAvailable}
-        onConnect={wallet.connect}
-        onConnectDemo={wallet.connectDemo}
-        onDisconnect={wallet.disconnect}
-        onSwitchNetwork={wallet.switchNetwork}
+        account={piAuth.account}
+        username={piAuth.username}
+        isConnecting={piAuth.isConnecting}
+        error={piAuth.error}
+        onConnect={piAuth.connect}
+        onDisconnect={piAuth.disconnect}
         currentPage={page}
         onNavigate={setPage}
       />
@@ -58,8 +44,7 @@ export default function App() {
           <Dashboard
             {...sharedProps}
             onNavigate={setPage}
-            onConnect={wallet.connect}
-            onConnectDemo={wallet.connectDemo}
+            onConnect={piAuth.connect}
           />
         )}
         {page === 'patient' && <PatientPortal {...sharedProps} />}
@@ -72,9 +57,7 @@ export default function App() {
   );
 }
 
-function AdminPanel({ account, walletType, contracts, toast }) {
-  const [contractIds, setContractIds] = useState(() => getContractIds());
-  const [saving, setSaving] = useState(false);
+function AdminPanel({ account, service, toast }) {
   const [providers, setProviders] = useState([]);
   const [stats, setStats] = useState(null);
   const [loadingProviders, setLoadingProviders] = useState(false);
@@ -83,68 +66,39 @@ function AdminPanel({ account, walletType, contracts, toast }) {
   const loadProviders = useCallback(async () => {
     setLoadingProviders(true);
     try {
-      const [list, globalStats] = await Promise.all([contracts.getAllProviders(), contracts.getGlobalStats()]);
+      const [list, globalStats] = await Promise.all([service.getAllProviders(), service.getGlobalStats()]);
       setProviders(list);
       setStats(globalStats);
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setLoadingProviders(false);
     }
-  }, [contracts, toast]);
+  }, [service, toast]);
 
   useEffect(() => {
     loadProviders();
   }, [loadProviders]);
 
-  function handleSave() {
-    const invalid = Object.entries(contractIds).find(
-      ([, value]) => value && value.trim() && !/^C[A-Z2-7]{55}$/.test(value.trim()),
-    );
-    if (invalid) {
-      toast.error(`${invalid[0]} must be a valid Soroban contract ID (starts with C, 56 characters)`);
-      return;
-    }
-    setSaving(true);
-    try {
-      saveContractIds(contractIds);
-      toast.success('Contract IDs saved! Reload the page for changes to take effect.', {
-        title: 'Saved',
-        duration: 6000,
-      });
-    } catch {
-      toast.error('Failed to save contract IDs');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  function handleResetContracts() {
-    const blank = Object.fromEntries(Object.keys(DEFAULT_CONTRACTS).map((key) => [key, '']));
-    setContractIds(blank);
-    saveContractIds(blank);
-    toast.info('Contract IDs cleared');
-  }
-
   async function handleProviderAction(providerId, action) {
     setActionLoading((prev) => ({ ...prev, [providerId]: action }));
     try {
-      if (action === 'verify') await contracts.verifyProvider(providerId);
-      if (action === 'suspend') await contracts.suspendProvider(providerId);
-      if (action === 'reactivate') await contracts.reactivateProvider(providerId);
+      if (action === 'verify') await service.verifyProvider(providerId);
+      if (action === 'suspend') await service.suspendProvider(providerId);
+      if (action === 'reactivate') await service.reactivateProvider(providerId);
       toast.success(`Provider ${action === 'verify' ? 'verified' : action === 'suspend' ? 'suspended' : 'reactivated'}`);
       await loadProviders();
     } catch (err) {
-      toast.error(parseContractError(err));
+      toast.error(parseAppError(err));
     } finally {
       setActionLoading((prev) => ({ ...prev, [providerId]: null }));
     }
   }
 
-  function handleResetDemoData() {
-    if (!window.confirm('Clear all locally stored demo passports, providers, records, and consent grants?')) return;
-    resetDemoState();
-    toast.info('Demo data cleared. Reloading…');
+  function handleResetPrototypeData() {
+    if (!window.confirm('Clear all locally stored prototype passports, providers, records, and consent grants?')) return;
+    resetPrototypeState();
+    toast.info('Prototype data cleared. Reloading…');
     setTimeout(() => window.location.reload(), 600);
   }
 
@@ -153,7 +107,7 @@ function AdminPanel({ account, walletType, contracts, toast }) {
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-white mb-1">Admin Panel</h1>
         <p className="text-slate-400 text-sm">
-          Configure Soroban contracts and review provider registrations — stored in browser localStorage
+          Review healthcare provider applications in this prototype
         </p>
       </div>
 
@@ -177,50 +131,6 @@ function AdminPanel({ account, walletType, contracts, toast }) {
       )}
 
       <div className="glass rounded-xl p-6 mb-6">
-        <div className="section-header">Soroban Contract IDs</div>
-        <div className="space-y-5 mt-4">
-          {Object.keys(DEFAULT_CONTRACTS).map((key) => (
-            <div key={key}>
-              <label className="text-xs font-semibold text-slate-300 uppercase tracking-wide mb-1 block">{key}</label>
-              <p className="text-xs text-slate-500 mb-2">{CONTRACT_DOCS[key]}</p>
-              <input
-                type="text"
-                className="input-field font-mono text-sm"
-                placeholder="C... Stellar Testnet contract ID"
-                value={contractIds[key] || ''}
-                spellCheck={false}
-                onChange={(e) => setContractIds((prev) => ({ ...prev, [key]: e.target.value }))}
-              />
-            </div>
-          ))}
-        </div>
-        <div className="flex gap-3 mt-6 flex-wrap">
-          <button
-            onClick={handleSave}
-            disabled={saving}
-            className="btn-primary px-5 py-2.5 rounded-lg text-sm flex items-center gap-2"
-          >
-            {saving ? (
-              <>
-                <span className="spinner" />
-                Saving…
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                </svg>
-                Save Contract IDs
-              </>
-            )}
-          </button>
-          <button onClick={handleResetContracts} className="btn-secondary px-5 py-2.5 rounded-lg text-sm">
-            Clear IDs
-          </button>
-        </div>
-      </div>
-
-      <div className="glass rounded-xl p-6 mb-6">
         <div className="flex items-center justify-between mb-4">
           <div className="section-header mb-0">Provider Verification Queue</div>
           <button onClick={loadProviders} disabled={loadingProviders} className="btn-secondary text-xs px-3 py-1.5 rounded-lg">
@@ -240,7 +150,7 @@ function AdminPanel({ account, walletType, contracts, toast }) {
                     <div className="text-xs text-slate-400 mt-2">
                       {getProviderTypeLabel(provider.providerType)} · {provider.country}
                     </div>
-                    <div className="text-xs text-slate-500 font-mono mt-1">{truncateAddress(provider.wallet, 8)}</div>
+                    <div className="text-xs text-slate-500 font-mono mt-1">{truncateIdentifier(provider.piUid, 8)}</div>
                   </div>
                   <span className={`badge ${statusToBadgeClass(provider.status, 'provider')}`}>
                     {getProviderStatusLabel(provider.status)}
@@ -281,53 +191,18 @@ function AdminPanel({ account, walletType, contracts, toast }) {
         )}
       </div>
 
-      <div className="glass rounded-xl p-5 mb-6">
-        <div className="flex items-start gap-3">
-          <svg className="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
-          <div>
-            <p className="text-blue-300 font-semibold text-sm mb-2">How to connect the Stellar contracts</p>
-            <ol className="text-slate-400 text-xs space-y-1 list-decimal list-inside">
-              <li>Build and deploy the Soroban contracts to Stellar Testnet with the Stellar CLI.</li>
-              <li>Copy each deployed contract ID from the deployment output.</li>
-              <li>Paste the contract IDs above and click Save.</li>
-              <li>Reload the page — this client is then ready to call the real contracts.</li>
-            </ol>
-            <div className="text-[11px] text-slate-500 mt-3 space-y-0.5 font-mono break-all">
-              <div>Network: {NETWORK_NAME}</div>
-              <div>RPC: {SOROBAN_RPC_URL}</div>
-              <div>Horizon: {HORIZON_URL}</div>
-            </div>
-            <a
-              href={EXPLORER_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-400 text-xs hover:text-blue-300 mt-2 inline-block"
-            >
-              Open Stellar Expert Testnet Explorer ↗
-            </a>
-          </div>
-        </div>
-      </div>
-
       <div className="glass rounded-xl p-5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
-            <p className="text-sm font-semibold text-white">Demo data</p>
+            <p className="text-sm font-semibold text-white">Prototype data</p>
             <p className="text-xs text-slate-500 mt-1">
               {account
-                ? `Currently using a ${walletType === 'demo' ? 'demo' : 'Freighter'} account. Local demo records are stored only in this browser.`
-                : 'Connect a wallet to test the registration, record, and consent flows.'}
+                ? 'Signed in with Pi. Prototype records are stored only in this browser.'
+                : 'Sign in with Pi to review registrations and prototype records.'}
             </p>
           </div>
-          <button onClick={handleResetDemoData} className="btn-danger text-xs px-4 py-2 rounded-lg">
-            Reset Demo Data
+          <button onClick={handleResetPrototypeData} className="btn-danger text-xs px-4 py-2 rounded-lg">
+            Reset Prototype Data
           </button>
         </div>
       </div>

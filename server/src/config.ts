@@ -17,18 +17,7 @@ const schema = z.object({
     .min(32)
     .default('dev-only-secret-change-me-please-32chars'),
 
-  STELLAR_NETWORK: z.enum(['testnet', 'mainnet', 'futurenet']).default('testnet'),
-  STELLAR_RPC_URL: z.string().url().default('https://soroban-testnet.stellar.org'),
-  STELLAR_NETWORK_PASSPHRASE: z
-    .string()
-    .default('Test SDF Network ; September 2015'),
-
-  CONTRACT_PATIENT_REGISTRY: optionalString,
-  CONTRACT_PROVIDER_REGISTRY: optionalString,
-  CONTRACT_CONSENT_MANAGER: optionalString,
-  CONTRACT_MEDICAL_RECORDS: optionalString,
-
-  AUTH_CHALLENGE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
+  PI_PLATFORM_API_URL: z.string().url().default('https://api.minepi.com/v2'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
 
   VAULT_LOCAL_PATH: z.string().default('./.data/vault'),

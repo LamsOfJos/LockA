@@ -1,16 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import {
-  truncateAddress,
+  truncateIdentifier,
   truncateBytes32,
   getPassportStatusLabel,
   getProviderStatusLabel,
   statusToBadgeClass,
   isZeroBytes32,
-  parseContractError,
+  parseAppError,
 } from '../utils/helpers.js';
-import { getContractIds, hasConfiguredContracts, NETWORK_NAME } from '../utils/constants.js';
-
-export function Dashboard({ account, walletType, contracts, onNavigate, toast, onConnect, onConnectDemo }) {
+export function Dashboard({ account, service, onNavigate, toast, onConnect }) {
   const [loading, setLoading] = useState(false);
   const [role, setRole] = useState(null);
   const [passportId, setPassportId] = useState(null);
@@ -20,8 +18,6 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
   const [recordCount, setRecordCount] = useState(0);
   const [pendingConsents, setPendingConsents] = useState(0);
 
-  const contractIds = getContractIds();
-  const contractsConfigured = hasConfiguredContracts(contractIds);
 
   useEffect(() => {
     if (!account) {
@@ -52,22 +48,22 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
       let isProvider = false;
 
       try {
-        isPatient = await contracts.isWalletRegistered(account);
+        isPatient = await service.isAccountRegistered(account);
         if (isPatient) {
-          const pid = await contracts.getPassportIdByWallet(account);
+          const pid = await service.getPassportIdByAccount(account);
           setPassportId(pid);
-          setPassportStatus(Number(await contracts.getPassportStatus(pid)));
+          setPassportStatus(Number(await service.getPassportStatus(pid)));
           try {
-            setRecordCount((await contracts.getPatientRecordIds(pid)).length);
+            setRecordCount((await service.getPatientRecordIds(pid)).length);
           } catch (_) {
             /* optional */
           }
           try {
-            const aids = await contracts.getPatientAccessIds(pid);
+            const aids = await service.getPatientAccessIds(pid);
             let pending = 0;
             for (const aid of aids.slice(0, 20)) {
               try {
-                if (Number(await contracts.getAccessStatus(aid)) === 0) pending += 1;
+                if (Number(await service.getAccessStatus(aid)) === 0) pending += 1;
               } catch (_) {
                 /* optional */
               }
@@ -79,16 +75,16 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
         }
       } catch (err) {
         if (!/not configured|not registered/i.test(err?.message || '')) {
-          toast.error(parseContractError(err));
+          toast.error(parseAppError(err));
         }
       }
 
       try {
-        const pid = await contracts.getProviderIdByWallet(account);
+        const pid = await service.getProviderIdByAccount(account);
         if (!isZeroBytes32(pid)) {
           isProvider = true;
           setProviderId(pid);
-          setProviderStatus(Number(await contracts.getProviderStatus(pid)));
+          setProviderStatus(Number(await service.getProviderStatus(pid)));
         }
       } catch (_) {
         /* not a provider */
@@ -100,7 +96,7 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
       else setRole('unregistered');
     } catch (err) {
       setRole('unregistered');
-      if (!/not configured/i.test(err?.message || '')) toast.error(parseContractError(err));
+      if (!/not configured/i.test(err?.message || '')) toast.error(parseAppError(err));
     } finally {
       setLoading(false);
     }
@@ -147,45 +143,21 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
             Medical Passport <span className="gradient-text">Dashboard</span>
           </h1>
           <p className="text-slate-400 text-sm">
-            Patient-controlled health identity & records — {NETWORK_NAME}
+            Patient-controlled health identity and records, secured by Pi sign-in
           </p>
         </div>
         {account && (
           <div className="glass rounded-xl px-4 py-3 text-right">
             <div className="text-xs text-slate-500 mb-1">
-              {walletType === 'demo' ? 'Demo Wallet' : 'Connected Wallet'}
+              Pi Pioneer
             </div>
-            <div className="font-mono text-sm text-blue-400">{truncateAddress(account, 8)}</div>
+            <div className="font-mono text-sm text-blue-400">{truncateIdentifier(account, 8)}</div>
             <div className="text-[10px] uppercase tracking-widest text-slate-500 mt-1">
-              {walletType === 'demo' ? 'No signing required' : 'Freighter · Stellar'}
+              Pi Network account
             </div>
           </div>
         )}
       </div>
-
-      {/* Config warning */}
-      {!contractsConfigured && (
-        <div className="mb-6 glass rounded-xl p-4 flex items-start gap-3" style={{ borderColor: 'rgba(245,158,11,0.3)' }}>
-          <svg className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-            />
-          </svg>
-          <div>
-            <p className="text-amber-300 font-semibold text-sm">Soroban Contract IDs Not Configured</p>
-            <p className="text-slate-400 text-xs mt-0.5">
-              The interface is running on local demo data. Visit the{' '}
-              <button onClick={() => onNavigate('admin')} className="text-blue-400 hover:underline">
-                Admin Panel
-              </button>{' '}
-              to add the deployed Stellar Testnet contract IDs when they are ready.
-            </p>
-          </div>
-        </div>
-      )}
 
       {/* Not connected */}
       {!account && (
@@ -206,17 +178,13 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
               />
             </svg>
           </div>
-          <h2 className="text-xl font-bold text-white mb-2">Connect Your Stellar Wallet</h2>
+          <h2 className="text-xl font-bold text-white mb-2">Sign in with Pi</h2>
           <p className="text-slate-400 text-sm max-w-md mx-auto">
-            Connect Freighter to access the LockA Medical Passport on Stellar Testnet, or use a local demo
-            account while the Soroban contracts are being built.
+            Open LockA in Pi Browser and authenticate with your Pi account to access your medical passport.
           </p>
           <div className="mt-6 flex items-center justify-center gap-3 flex-wrap">
             <button onClick={onConnect} className="btn-primary px-5 py-2.5 rounded-lg text-sm">
-              Connect Freighter
-            </button>
-            <button onClick={onConnectDemo} className="btn-secondary px-5 py-2.5 rounded-lg text-sm">
-              Continue with Demo Account
+              Sign in with Pi
             </button>
           </div>
           <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl mx-auto text-left">
@@ -314,7 +282,7 @@ export function Dashboard({ account, walletType, contracts, onNavigate, toast, o
               { page: 'patient', icon: '♥', label: 'Patient Portal', desc: 'View passport & manage records', color: '#10b981' },
               { page: 'provider', icon: '✚', label: 'Provider Portal', desc: 'Register & manage provider account', color: '#3b82f6' },
               { page: 'records', icon: '⊞', label: 'Medical Records', desc: 'Add, lookup & verify records', color: '#06b6d4' },
-              { page: 'admin', icon: '⚙', label: 'Admin Panel', desc: 'Configure contracts & verify providers', color: '#94a3b8' },
+              { page: 'admin', icon: '⚙', label: 'Admin Panel', desc: 'Configure service & verify providers', color: '#94a3b8' },
             ].map((item) => (
               <button
                 key={item.page}

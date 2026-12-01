@@ -38,8 +38,8 @@ export async function sha256Hex(input) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function generateIdentityHash(walletAddress, salt = '') {
-  return sha256Hex(`${walletAddress}-${salt || Date.now()}`);
+export async function generateIdentityHash(piUid, salt = '') {
+  return sha256Hex(`${piUid}-${salt || Date.now()}`);
 }
 
 export async function generateLicenseHash(licenseStr) {
@@ -52,10 +52,10 @@ export function truncateBytes32(hex, chars = 8) {
   return `${value.slice(0, chars)}...${value.slice(-chars)}`;
 }
 
-export function truncateAddress(address, chars = 6) {
-  if (!address) return '—';
-  if (address.length <= chars * 2 + 3) return address;
-  return `${address.slice(0, chars)}...${address.slice(-chars)}`;
+export function truncateIdentifier(identifier, chars = 6) {
+  if (!identifier) return '—';
+  if (identifier.length <= chars * 2 + 3) return identifier;
+  return `${identifier.slice(0, chars)}...${identifier.slice(-chars)}`;
 }
 
 export async function copyToClipboard(text) {
@@ -146,38 +146,30 @@ export function timestampToDateInput(ts) {
 }
 
 // ── Error Parsing ─────────────────────────────────────────
-export function parseContractError(error) {
+export function parseAppError(error) {
   if (!error) return 'An unknown error occurred';
   const msg = error?.reason || error?.message || String(error);
   if (/user rejected|user declined|denied|rejected by user/i.test(msg)) return 'Request rejected by user';
   if (/insufficient|balance|fee/i.test(msg)) return 'Insufficient balance to submit the transaction';
-  if (/already registered/i.test(msg)) return 'This wallet is already registered';
-  if (/not registered/i.test(msg)) return 'Wallet is not registered';
+  if (/already registered/i.test(msg)) return 'This Pi account is already registered';
+  if (/not registered/i.test(msg)) return 'Pi account is not registered';
   if (/not active/i.test(msg)) return 'Passport or provider is not active';
   if (/not verified/i.test(msg)) return 'Provider is not verified';
   if (/access denied|unauthorized|not authorized/i.test(msg)) return 'Unauthorized: insufficient permissions';
   if (/expired/i.test(msg)) return 'This access grant has expired';
-  if (/invalid address|invalid stellar/i.test(msg)) return 'Invalid Stellar address provided';
+  if (/invalid address|invalid pi/i.test(msg)) return 'Invalid Pi account identifier provided';
   if (/invalid|must be/i.test(msg)) return msg;
   if (msg.length > 140) return `${msg.slice(0, 140)}…`;
   return msg;
 }
 
 // ── Validation ────────────────────────────────────────────
-export function isValidAddress(address) {
-  return /^G[A-Z2-7]{55}$/.test(String(address || '').trim());
-}
-
-export function isValidContractId(contractId) {
-  return /^C[A-Z2-7]{55}$/.test(String(contractId || '').trim());
+export function isValidPiIdentifier(identifier) {
+  return /^[a-zA-Z0-9._-]{3,100}$/.test(String(identifier || '').trim());
 }
 
 export function isValidBytes32(hex) {
   return isValidHash(hex);
-}
-
-export function isZeroAddress(address) {
-  return !address || String(address).trim() === '';
 }
 
 export function isZeroBytes32(hex) {

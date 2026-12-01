@@ -1,23 +1,11 @@
 CREATE TABLE IF NOT EXISTS accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  stellar_address TEXT NOT NULL UNIQUE,
+  pi_uid TEXT NOT NULL UNIQUE,
   role TEXT NOT NULL DEFAULT 'patient'
     CHECK (role IN ('patient', 'provider', 'admin', 'system')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-CREATE TABLE IF NOT EXISTS auth_challenges (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  stellar_address TEXT NOT NULL,
-  message TEXT NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS auth_challenges_address_expiry_idx
-  ON auth_challenges (stellar_address, expires_at DESC);
 
 CREATE TABLE IF NOT EXISTS provider_documents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -55,7 +43,7 @@ CREATE INDEX IF NOT EXISTS vault_objects_record_idx
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id BIGSERIAL PRIMARY KEY,
-  actor_address TEXT,
+  actor_uid TEXT,
   passport_id TEXT,
   provider_id TEXT,
   access_id BIGINT,
@@ -103,21 +91,6 @@ CREATE TABLE IF NOT EXISTS ai_summaries (
 
 CREATE INDEX IF NOT EXISTS ai_summaries_passport_idx
   ON ai_summaries (passport_id, created_at DESC);
-
-CREATE TABLE IF NOT EXISTS indexed_events (
-  id BIGSERIAL PRIMARY KEY,
-  contract_id TEXT NOT NULL,
-  ledger BIGINT NOT NULL,
-  tx_hash TEXT NOT NULL,
-  event_index INTEGER NOT NULL,
-  event_type TEXT NOT NULL,
-  payload JSONB NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (contract_id, tx_hash, event_index)
-);
-
-CREATE INDEX IF NOT EXISTS indexed_events_ledger_idx
-  ON indexed_events (ledger, event_index);
 
 CREATE TABLE IF NOT EXISTS passport_view (
   passport_id TEXT PRIMARY KEY,

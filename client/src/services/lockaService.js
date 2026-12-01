@@ -1,7 +1,7 @@
 import { ZERO_HASH } from '../utils/constants.js';
 import { normalizeHash, randomHex32 } from '../utils/helpers.js';
 
-const STORAGE_KEY = 'locka_demo_state_v1';
+const STORAGE_KEY = 'locka_pi_prototype_state_v1';
 
 function emptyState() {
   return {
@@ -32,7 +32,7 @@ function saveState(state) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
-export function resetDemoState() {
+export function resetPrototypeState() {
   localStorage.removeItem(STORAGE_KEY);
 }
 
@@ -51,28 +51,26 @@ function providerByProviderId(state, providerId) {
 }
 
 /**
- * Browser-side data adapter for LockA.
- *
- * The deployed app will trade this adapter for generated Soroban client
- * bindings. Every method mirrors the contract surface defined in the
- * LockA README so the UI wiring does not need to change later.
+ * Browser-local prototype store for LockA.
+ * The deployed API should replace this store before the app handles real
+ * patient information.
  */
-export function createLockaService(account) {
-  const wallet = account || '';
+export function createLockaStore(account) {
+  const piUid = account || '';
 
-  // ── PatientIdentityRegistry ──────────────────────────────
-  async function registerPatient(publicIdentityHash, recoveryAddress) {
+  // ── Patient passport data ────────────────────────────────
+  async function registerPatient(publicIdentityHash, recoveryPiUid) {
     const state = loadState();
-    if (!wallet) throw new Error('Connect a wallet before registering');
-    if (state.patients[wallet]) throw new Error('This wallet is already registered');
+    if (!piUid) throw new Error('Sign in with Pi before registering');
+    if (state.patients[piUid]) throw new Error('This Pi account is already registered');
     if (!normalizeHash(publicIdentityHash)) throw new Error('Invalid identity commitment');
 
     const passportId = randomHex32();
-    state.patients[wallet] = {
+    state.patients[piUid] = {
       passportId,
-      wallet,
+      piUid,
       identityHash: normalizeHash(publicIdentityHash),
-      recoveryAddress,
+      recoveryPiUid,
       status: 0,
       createdAt: Date.now(),
     };
@@ -80,9 +78,9 @@ export function createLockaService(account) {
     return {};
   }
 
-  async function getPassportIdByWallet(address) {
+  async function getPassportIdByAccount(accountId) {
     const state = loadState();
-    return state.patients[address]?.passportId || ZERO_HASH;
+    return state.patients[accountId]?.passportId || ZERO_HASH;
   }
 
   async function isPassportActive(passportId) {
@@ -98,25 +96,25 @@ export function createLockaService(account) {
     return patient.status;
   }
 
-  async function isWalletRegistered(address) {
+  async function isAccountRegistered(accountId) {
     const state = loadState();
-    return Boolean(state.patients[address]);
+    return Boolean(state.patients[accountId]);
   }
 
-  async function updateRecoveryAddress(passportId, newRecoveryAddress) {
+  async function updateRecoveryPiUid(passportId, newRecoveryPiUid) {
     const state = loadState();
-    const patient = state.patients[wallet];
+    const patient = state.patients[piUid];
     if (!patient || patient.passportId !== passportId) {
       throw new Error('Unauthorized: only the passport owner can update recovery');
     }
-    patient.recoveryAddress = newRecoveryAddress;
+    patient.recoveryPiUid = newRecoveryPiUid;
     saveState(state);
     return {};
   }
 
   async function suspendPassport(passportId) {
     const state = loadState();
-    const patient = state.patients[wallet];
+    const patient = state.patients[piUid];
     if (!patient || patient.passportId !== passportId) {
       throw new Error('Unauthorized: only the passport owner can suspend it');
     }
@@ -127,7 +125,7 @@ export function createLockaService(account) {
 
   async function reactivatePassport(passportId) {
     const state = loadState();
-    const patient = state.patients[wallet];
+    const patient = state.patients[piUid];
     if (!patient || patient.passportId !== passportId) {
       throw new Error('Unauthorized: only the passport owner can reactivate it');
     }
@@ -136,18 +134,18 @@ export function createLockaService(account) {
     return {};
   }
 
-  // ── ProviderRegistry ─────────────────────────────────────
+  // ── Provider data ────────────────────────────────────────
   async function registerProvider(providerType, licenseHash, country) {
     const state = loadState();
-    if (!wallet) throw new Error('Connect a wallet before registering');
-    if (state.providers[wallet]) throw new Error('This wallet is already registered');
+    if (!piUid) throw new Error('Sign in with Pi before registering');
+    if (state.providers[piUid]) throw new Error('This Pi account is already registered');
     if (!normalizeHash(licenseHash)) throw new Error('Invalid license commitment');
     if (!String(country || '').trim()) throw new Error('Country is required');
 
     const providerId = randomHex32();
-    state.providers[wallet] = {
+    state.providers[piUid] = {
       providerId,
-      wallet,
+      piUid,
       providerType: Number(providerType),
       licenseHash: normalizeHash(licenseHash),
       country: String(country).trim(),
@@ -158,9 +156,9 @@ export function createLockaService(account) {
     return {};
   }
 
-  async function getProviderIdByWallet(address) {
+  async function getProviderIdByAccount(accountId) {
     const state = loadState();
-    return state.providers[address]?.providerId || ZERO_HASH;
+    return state.providers[accountId]?.providerId || ZERO_HASH;
   }
 
   async function isProviderVerified(providerId) {
@@ -176,9 +174,9 @@ export function createLockaService(account) {
     return provider.status;
   }
 
-  async function isWalletVerifiedProvider(address) {
+  async function isAccountVerifiedProvider(accountId) {
     const state = loadState();
-    return Boolean(state.providers[address] && state.providers[address].status === 1);
+    return Boolean(state.providers[accountId] && state.providers[accountId].status === 1);
   }
 
   async function verifyProvider(providerId) {
@@ -232,10 +230,10 @@ export function createLockaService(account) {
   // ── RecordCommitmentRegistry ─────────────────────────────
   async function addRecord(passportId, providerId, recordType, encryptedFileHash, storagePointerHash) {
     const state = loadState();
-    const provider = state.providers[wallet];
+    const provider = state.providers[piUid];
     if (!provider) throw new Error('Only registered providers can add records');
     if (provider.providerId !== providerId) {
-      throw new Error('Unauthorized: provider wallet does not own this provider ID');
+      throw new Error('Unauthorized: provider account does not own this provider ID');
     }
     if (provider.status !== 1) throw new Error('Provider is not verified');
 
@@ -248,7 +246,7 @@ export function createLockaService(account) {
       recordId,
       passportId,
       providerId,
-      providerWallet: wallet,
+      providerAccountId: piUid,
       recordType: Number(recordType),
       encryptedFileHash: normalizeHash(encryptedFileHash),
       storagePointerHash: normalizeHash(storagePointerHash),
@@ -308,7 +306,7 @@ export function createLockaService(account) {
     const state = loadState();
     const record = state.records[recordId];
     if (!record) throw new Error('Record not found');
-    if (record.providerWallet !== wallet) {
+    if (record.providerAccountId !== piUid) {
       throw new Error('Unauthorized: only the issuing provider can update this record');
     }
     record.status = Number(newStatus);
@@ -317,19 +315,19 @@ export function createLockaService(account) {
   }
 
   // ── ConsentAccessControl ─────────────────────────────────
-  async function requestAccess(passportId, providerId, patientWallet, recordScope, expiresAt) {
+  async function requestAccess(passportId, providerId, patientAccountId, recordScope, expiresAt) {
     const state = loadState();
-    const provider = state.providers[wallet];
+    const provider = state.providers[piUid];
     if (!provider) throw new Error('Only registered providers can request access');
     if (provider.providerId !== providerId) {
-      throw new Error('Unauthorized: provider wallet does not own this provider ID');
+      throw new Error('Unauthorized: provider account does not own this provider ID');
     }
     if (provider.status !== 1) throw new Error('Provider is not verified');
 
     const patient = patientByPassportId(state, passportId);
     if (!patient) throw new Error('Passport is not registered');
     if (patient.status !== 0) throw new Error('Passport is not active');
-    if (patient.wallet !== patientWallet) throw new Error('Patient wallet does not match passport');
+    if (patient.piUid !== patientAccountId) throw new Error('Patient Pi UID does not match passport');
     if (Number(expiresAt) * 1000 <= Date.now()) throw new Error('Access expiry must be in the future');
 
     const accessId = randomHex32();
@@ -337,8 +335,8 @@ export function createLockaService(account) {
       accessId,
       passportId,
       providerId,
-      patientWallet,
-      providerWallet: wallet,
+      patientAccountId,
+      providerAccountId: piUid,
       recordScope: Number(recordScope),
       expiresAt: Number(expiresAt),
       status: 0,
@@ -350,11 +348,11 @@ export function createLockaService(account) {
     return {};
   }
 
-  function setAccessStatus(accessId, status, allowedWallets) {
+  function setAccessStatus(accessId, status, allowedAccounts) {
     const state = loadState();
     const access = state.access[accessId];
     if (!access) throw new Error('Access request not found');
-    if (!allowedWallets.includes(wallet)) {
+    if (!allowedAccounts.includes(piUid)) {
       throw new Error('Unauthorized: you cannot change this access request');
     }
     access.status = status;
@@ -366,21 +364,21 @@ export function createLockaService(account) {
     const state = loadState();
     const access = state.access[accessId];
     if (!access) throw new Error('Access request not found');
-    return setAccessStatus(accessId, 1, [access.patientWallet]);
+    return setAccessStatus(accessId, 1, [access.patientAccountId]);
   }
 
   async function rejectAccess(accessId) {
     const state = loadState();
     const access = state.access[accessId];
     if (!access) throw new Error('Access request not found');
-    return setAccessStatus(accessId, 2, [access.patientWallet]);
+    return setAccessStatus(accessId, 2, [access.patientAccountId]);
   }
 
   async function revokeAccess(accessId) {
     const state = loadState();
     const access = state.access[accessId];
     if (!access) throw new Error('Access request not found');
-    return setAccessStatus(accessId, 3, [access.patientWallet, access.providerWallet]);
+    return setAccessStatus(accessId, 3, [access.patientAccountId, access.providerAccountId]);
   }
 
   async function getPatientAccessIds(passportId) {
@@ -416,22 +414,22 @@ export function createLockaService(account) {
   }
 
   return {
-    account: wallet,
+    account: piUid,
     // PatientIdentityRegistry
     registerPatient,
-    getPassportIdByWallet,
+    getPassportIdByAccount,
     isPassportActive,
     getPassportStatus,
-    isWalletRegistered,
-    updateRecoveryAddress,
+    isAccountRegistered,
+    updateRecoveryPiUid,
     suspendPassport,
     reactivatePassport,
     // ProviderRegistry
     registerProvider,
-    getProviderIdByWallet,
+    getProviderIdByAccount,
     isProviderVerified,
     getProviderStatus,
-    isWalletVerifiedProvider,
+    isAccountVerifiedProvider,
     verifyProvider,
     suspendProvider,
     reactivateProvider,

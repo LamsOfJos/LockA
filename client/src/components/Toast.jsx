@@ -1,5 +1,4 @@
 import React, { useEffect, useCallback } from 'react';
-import { explorerTxUrl } from '../utils/constants.js';
 
 // ============================================================
 // Toast Component
@@ -70,16 +69,6 @@ function ToastItem({ toast, onClose }) {
       <div className="flex-1 min-w-0">
         {toast.title && <p className="text-sm font-semibold text-white mb-0.5">{toast.title}</p>}
         <p className="text-sm text-slate-300 break-words">{toast.message}</p>
-        {toast.txHash && (
-          <a
-            href={explorerTxUrl(toast.txHash)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs text-blue-400 hover:text-blue-300 mt-1 inline-block"
-          >
-            View on Stellar Expert ↗
-          </a>
-        )}
       </div>
       <button onClick={onClose} className="flex-shrink-0 text-slate-500 hover:text-slate-300 transition-colors" aria-label="Dismiss">
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
