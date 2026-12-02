@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { basename, extname } from 'node:path';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
@@ -23,11 +24,66 @@ const recordSchema = z.object({
   contentType: z.string().trim().min(1).max(120).default('text/plain'),
   amendmentReason: z.string().trim().max(500).optional(),
 });
+const reportFieldsSchema = z.object({
+  patientAccountId: z.string().uuid().optional(),
+  category: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(200),
+  tags: z.array(z.string().trim().min(1).max(50)).min(1).max(20),
+  testName: z.string().trim().max(160).optional(),
+  result: z.string().trim().max(500).optional(),
+  observedAt: z.string().date().optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
 const adminInviteSchema = z.object({ piUid: z.string().trim().min(1).max(200) });
 const reviewSchema = z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(500).optional() });
 
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function safeFilename(value: string): string {
+  return basename(value.replaceAll('\\', '/')).replace(/[\u0000-\u001f\u007f"<>:|?*]/g, '_').slice(0, 180) || 'medical-report';
+}
+
+function filenameForType(value: string, contentType: string): string {
+  const extensions: Record<string, string> = { 'application/pdf': '.pdf', 'image/jpeg': '.jpg', 'image/png': '.png' };
+  const expected = extensions[contentType] || '';
+  const cleaned = safeFilename(value);
+  const extension = extname(cleaned).toLowerCase();
+  const compatible = contentType === 'image/jpeg' && extension === '.jpeg';
+  if (extension === expected || compatible) return cleaned;
+  const stem = extension ? cleaned.slice(0, -extension.length) : cleaned;
+  return `${stem || 'medical-report'}${expected}`;
+}
+
+function validFileSignature(contentType: string, bytes: Buffer): boolean {
+  if (contentType === 'application/pdf') return bytes.subarray(0, 5).toString('ascii') === '%PDF-';
+  if (contentType === 'image/png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (contentType === 'image/jpeg') return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  return false;
+}
+
+async function extractReportUpload(request: FastifyRequest) {
+  const fields: Record<string, string> = {};
+  let upload: { filename: string; contentType: string; bytes: Buffer } | undefined;
+  for await (const part of request.parts()) {
+    if (part.type === 'file') {
+      if (upload) throw new Error('only_one_file_allowed');
+      upload = { filename: filenameForType(part.filename, part.mimetype), contentType: part.mimetype, bytes: await part.toBuffer() };
+    } else {
+      fields[part.fieldname] = String(part.value ?? '');
+    }
+  }
+  if (!upload) throw new Error('report_file_required');
+  let tags: unknown;
+  try { tags = JSON.parse(fields.tags || '[]'); } catch { throw new Error('invalid_tags'); }
+  const parsed = reportFieldsSchema.safeParse({ ...fields, tags });
+  if (!parsed.success) throw new Error('invalid_report_metadata');
+  if (!['application/pdf', 'image/jpeg', 'image/png'].includes(upload.contentType) || !validFileSignature(upload.contentType, upload.bytes)) {
+    throw new Error('unsupported_or_invalid_file');
+  }
+  if (upload.bytes.length === 0) throw new Error('report_file_empty');
+  return { metadata: parsed.data, upload, tags: [...new Set(parsed.data.tags.map((tag) => tag.trim().toLowerCase()))] };
 }
 
 function accountId(request: FastifyRequest): string {
@@ -243,7 +299,8 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
     const id = accountId(request);
     const { rows } = await app.db.query(
       `SELECT r.id, r.patient_account_id AS "patientAccountId", r.category, r.title, r.updated_at AS "updatedAt",
-        v.version_number AS version, v.content_hash AS "contentHash", v.content_type AS "contentType", v.size_bytes AS "sizeBytes"
+        v.version_number AS version, v.content_hash AS "contentHash", v.content_type AS "contentType", v.size_bytes AS "sizeBytes",
+        v.metadata_object_key AS "metadataObjectKey"
        FROM medical_records r JOIN LATERAL (SELECT * FROM medical_record_versions WHERE record_id = r.id ORDER BY version_number DESC LIMIT 1) v ON true
        WHERE r.patient_account_id = $1 OR EXISTS (
          SELECT 1 FROM patient_access_requests a WHERE a.patient_account_id = r.patient_account_id
@@ -251,7 +308,22 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
           AND a.record_categories @> ARRAY[r.category]::text[]
        ) ORDER BY r.updated_at DESC`, [id],
     );
-    return { records: rows };
+    const records = await Promise.all(rows.map(async (row) => {
+      if (!row.metadataObjectKey) return { ...row, filename: null, tags: [], result: null, testName: null, observedAt: null };
+      const metadataObject = await app.services.vault.read(row.metadataObjectKey);
+      const metadata = JSON.parse(metadataObject.bytes.toString('utf8')) as { title?: string; filename?: string; tags?: string[]; result?: string; testName?: string; observedAt?: string };
+      return {
+        ...row,
+        title: metadata.title || row.title,
+        filename: metadata.filename || null,
+        tags: metadata.tags || [],
+        result: metadata.result || null,
+        testName: metadata.testName || null,
+        observedAt: metadata.observedAt || null,
+        metadataObjectKey: undefined,
+      };
+    }));
+    return { records };
   });
 
   app.post('/v1/records', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -279,6 +351,102 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
     await app.db!.query(`UPDATE medical_records SET updated_at = now() WHERE id = $1`, [recordId]);
     await app.services.audit.record({ actorUid: request.user.sub, action: 'record.created', resourceType: 'medical_record', resourceId: recordId, metadata: { category: input.data.category, patientId } });
     return reply.code(201).send({ id: recordId, version: 1 });
+  });
+
+  app.post('/v1/records/files', {
+    preHandler: [app.authenticate],
+    bodyLimit: 16 * 1024 * 1024,
+    config: { rateLimit: { max: 20, timeWindow: '1 hour' } },
+  }, async (request, reply) => {
+    let parsed: Awaited<ReturnType<typeof extractReportUpload>>;
+    try { parsed = await extractReportUpload(request); }
+    catch (error) {
+      const status = typeof error === 'object' && error !== null && 'statusCode' in error && error.statusCode === 413 ? 413 : 400;
+      const reason = error instanceof Error ? error.message : 'invalid_upload';
+      return reply.code(status).send({ error: status === 413 ? 'file_too_large' : reason });
+    }
+    const authorId = accountId(request);
+    const patientId = parsed.metadata.patientAccountId ?? authorId;
+    if (patientId !== authorId && (!await providerIsApproved(app, authorId) || !await hasAccess(app, patientId, authorId, parsed.metadata.category, true))) {
+      return reply.code(403).send({ error: 'write_consent_required' });
+    }
+    const metadata = {
+      title: parsed.metadata.title,
+      filename: parsed.upload.filename,
+      tags: parsed.tags,
+      testName: parsed.metadata.testName,
+      result: parsed.metadata.result,
+      observedAt: parsed.metadata.observedAt,
+      notes: parsed.metadata.notes,
+    };
+    const created = await app.db!.query(
+      `INSERT INTO medical_records (patient_account_id, category, title, created_by)
+       VALUES ($1, $2, 'Medical report', $3) RETURNING id`,
+      [patientId, parsed.metadata.category, authorId],
+    );
+    const recordId = created.rows[0].id as string;
+    const stored = await app.services.vault.store({ passportId: patientId, recordId, contentType: parsed.upload.contentType, bytes: parsed.upload.bytes });
+    const metadataObject = await app.services.vault.store({ passportId: patientId, recordId, contentType: 'application/json', bytes: Buffer.from(JSON.stringify(metadata), 'utf8') });
+    await app.db!.query(
+      `INSERT INTO medical_record_versions (record_id, version_number, object_key, content_hash, content_type, size_bytes, key_id,
+        metadata_object_key, authored_by)
+       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8)`,
+      [recordId, stored.objectKey, stored.contentHash, stored.contentType, stored.sizeBytes, stored.keyId, metadataObject.objectKey, authorId],
+    );
+    await app.services.audit.record({ actorUid: request.user.sub, action: 'record.file_uploaded', resourceType: 'medical_record', resourceId: recordId, metadata: { contentType: stored.contentType, sizeBytes: stored.sizeBytes, patientId } });
+    if (patientId !== authorId) {
+      await app.db!.query(`INSERT INTO user_notifications (account_id, kind, title, body, resource_id) VALUES ($1, 'record_file_uploaded', 'Medical report uploaded', 'An authorized healthcare provider uploaded a tagged medical report.', $2)`, [patientId, recordId]);
+    }
+    return reply.code(201).send({ id: recordId, version: 1, contentType: stored.contentType, sizeBytes: stored.sizeBytes, tags: parsed.tags });
+  });
+
+  app.post('/v1/records/:id/files', {
+    preHandler: [app.authenticate],
+    bodyLimit: 16 * 1024 * 1024,
+    config: { rateLimit: { max: 20, timeWindow: '1 hour' } },
+  }, async (request, reply) => {
+    let parsed: Awaited<ReturnType<typeof extractReportUpload>>;
+    try { parsed = await extractReportUpload(request); }
+    catch (error) {
+      const status = typeof error === 'object' && error !== null && 'statusCode' in error && error.statusCode === 413 ? 413 : 400;
+      const reason = error instanceof Error ? error.message : 'invalid_upload';
+      return reply.code(status).send({ error: status === 413 ? 'file_too_large' : reason });
+    }
+    const authorId = accountId(request);
+    const recordId = (request.params as { id: string }).id;
+    const found = await app.db!.query(`SELECT patient_account_id, category FROM medical_records WHERE id = $1 AND status = 'active' FOR UPDATE`, [recordId]);
+    const record = found.rows[0];
+    if (!record) return reply.code(404).send({ error: 'record_not_found' });
+    if (record.category !== parsed.metadata.category) return reply.code(400).send({ error: 'record_category_mismatch' });
+    if (record.patient_account_id !== authorId && (!await providerIsApproved(app, authorId) || !await hasAccess(app, record.patient_account_id, authorId, record.category, true))) {
+      return reply.code(403).send({ error: 'write_consent_required' });
+    }
+    const latest = await app.db!.query(`SELECT COALESCE(MAX(version_number), 0)::int AS version FROM medical_record_versions WHERE record_id = $1`, [recordId]);
+    const version = Number(latest.rows[0].version) + 1;
+    const metadata = {
+      title: parsed.metadata.title,
+      filename: parsed.upload.filename,
+      tags: parsed.tags,
+      testName: parsed.metadata.testName,
+      result: parsed.metadata.result,
+      observedAt: parsed.metadata.observedAt,
+      notes: parsed.metadata.notes,
+    };
+    const stored = await app.services.vault.store({ passportId: record.patient_account_id, recordId, contentType: parsed.upload.contentType, bytes: parsed.upload.bytes });
+    const metadataObject = await app.services.vault.store({ passportId: record.patient_account_id, recordId, contentType: 'application/json', bytes: Buffer.from(JSON.stringify(metadata), 'utf8') });
+    await app.db!.query(
+      `INSERT INTO medical_record_versions (record_id, version_number, object_key, content_hash, content_type, size_bytes, key_id,
+        metadata_object_key, authored_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [recordId, version, stored.objectKey, stored.contentHash, stored.contentType, stored.sizeBytes, stored.keyId,
+        metadataObject.objectKey, authorId],
+    );
+    await app.db!.query(`UPDATE medical_records SET title = 'Medical report', updated_at = now() WHERE id = $1`, [recordId]);
+    await app.services.audit.record({ actorUid: request.user.sub, action: 'record.file_amended', resourceType: 'medical_record', resourceId: recordId, metadata: { version, contentType: stored.contentType, sizeBytes: stored.sizeBytes, patientId: record.patient_account_id } });
+    if (record.patient_account_id !== authorId) {
+      await app.db!.query(`INSERT INTO user_notifications (account_id, kind, title, body, resource_id) VALUES ($1, 'record_file_amended', 'Medical report updated', 'An authorized healthcare provider added a new report version.', $2)`, [record.patient_account_id, recordId]);
+    }
+    return reply.code(201).send({ id: recordId, version, contentType: stored.contentType, sizeBytes: stored.sizeBytes, tags: parsed.tags });
   });
 
   app.post('/v1/records/:id/amendments', { preHandler: [app.authenticate] }, async (request, reply) => {
@@ -320,6 +488,33 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
     const decrypted = await app.services.vault.read(version.rows[0].object_key);
     await app.services.audit.record({ actorUid: request.user.sub, action: 'record.read', resourceType: 'medical_record', resourceId: recordId, metadata: { version: version.rows[0].version_number } });
     return { content: decrypted.bytes.toString('utf8'), contentType: decrypted.contentType, version: version.rows[0].version_number };
+  });
+
+  app.get('/v1/records/:id/file', { preHandler: [app.authenticate] }, async (request, reply) => {
+    const recordId = (request.params as { id: string }).id;
+    const requesterId = accountId(request);
+    const found = await app.db!.query(`SELECT patient_account_id, category FROM medical_records WHERE id = $1`, [recordId]);
+    const record = found.rows[0];
+    if (!record) return reply.code(404).send({ error: 'record_not_found' });
+    if (record.patient_account_id !== requesterId && (!await providerIsApproved(app, requesterId) || !await hasAccess(app, record.patient_account_id, requesterId, record.category, false))) {
+      return reply.code(403).send({ error: 'read_consent_required' });
+    }
+    const version = await app.db!.query(
+      `SELECT object_key, content_type, metadata_object_key, version_number FROM medical_record_versions
+       WHERE record_id = $1 ORDER BY version_number DESC LIMIT 1`, [recordId],
+    );
+    const file = version.rows[0];
+    if (!file || !['application/pdf', 'image/jpeg', 'image/png'].includes(file.content_type)) return reply.code(404).send({ error: 'report_file_not_found' });
+    const decrypted = await app.services.vault.read(file.object_key);
+    const reportDetails = await app.services.vault.read(file.metadata_object_key);
+    const details = JSON.parse(reportDetails.bytes.toString('utf8')) as { filename?: string };
+    const filename = safeFilename(details.filename || 'medical-report');
+    await app.services.audit.record({ actorUid: request.user.sub, action: 'record.file_downloaded', resourceType: 'medical_record', resourceId: recordId, metadata: { version: file.version_number, contentType: file.content_type } });
+    return reply
+      .header('Content-Type', file.content_type)
+      .header('Content-Disposition', `attachment; filename="${filename}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .send(decrypted.bytes);
   });
 
   app.get('/v1/notifications', { preHandler: [app.authenticate] }, async (request, reply) => {

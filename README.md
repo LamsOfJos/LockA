@@ -14,7 +14,8 @@ Email delivery uses Resend's HTTP API. Set `RESEND_API_KEY` and `EMAIL_FROM` on 
 - The initial admin is the verified Pi UID configured as `BOOTSTRAP_ADMIN_PI_UID`. After authenticating, that identity receives the first admin membership. Additional admins are invited by Pi UID; only the initial admin can approve invitations.
 - A patient creates a random five-minute discovery token. The app displays it as a QR code. It contains no Pi wallet address or medical data. A provider scans it with the in-app camera scanner or enters the code manually.
 - The provider submits a purpose, requested record categories, and read/write scope. The patient must approve before a provider can read or amend those categories. Patients can reject or revoke access. Access expires after 30 days.
-- Record contents are encrypted by the server-side vault adapter before object storage. PostgreSQL stores record metadata and hashes. Amendments append a new version and audit event; previous versions remain in the version history.
+- Providers and patients can upload PDF, JPG, or PNG medical reports up to 15 MB. Uploads include a record type, tags, and optional test name, result summary, date, and notes. Patients can find reports by title or tag and download the original file.
+- The original report and its filename, tags, and clinical details are encrypted by the server-side vault before storage. PostgreSQL stores access-control fields, broad record category, encrypted-object references, content hashes, and file sizes; it does not store report text or tags in plaintext. Amendments append a new version and audit event.
 - The app includes an in-app notification inbox for access requests and record changes.
 
 ## Run locally
@@ -42,7 +43,7 @@ The Vite client defaults to `http://localhost:5173` and the API to `http://local
 
 Set `NODE_ENV=production`, `DATABASE_URL`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, a unique random `JWT_SECRET` of at least 32 characters, and a unique 32-byte hex `VAULT_MASTER_KEY`. The server refuses production startup when required secrets are missing or the development placeholders are used. Never commit production secrets or put them in client variables.
 
-Run `npm run db:migrate` before deploying the API. Set `CORS_ORIGIN` to the deployed frontend origin. Keep `VAULT_LOCAL_PATH` on a durable, access-controlled encrypted volume and back up both the vault data and its master key. The current vault adapter is local filesystem storage; before handling real medical records at scale, replace it with a durable managed object store and a managed key service, and validate backups and recovery.
+Run `npm run db:migrate` before deploying the API. Set `CORS_ORIGIN` to the deployed frontend origin. Keep `VAULT_LOCAL_PATH` on a durable, access-controlled encrypted volume and back up both the vault data and its master key. The current vault adapter is local filesystem storage with AES-256-GCM envelope encryption. Before handling real medical records at scale, replace it with a durable managed object store and managed key service, add malware scanning for uploads, and validate backups and recovery.
 
 Pi Mainnet registration is selected for this app. Pi Developer registration and domain verification could not be completed from this environment because the Pi Developers MCP endpoint was unavailable. Production registration requires Pi Developer authorization and a public HTTPS deployment.
 

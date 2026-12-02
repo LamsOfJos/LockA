@@ -5,9 +5,10 @@ import { API, usePiAuth } from './hooks/usePiAuth.js';
 const categories = ['Visit summary', 'Diagnosis', 'Medication', 'Allergy', 'Lab result', 'Imaging', 'Vaccination', 'Other'];
 
 async function api(token, path, options = {}) {
+  const isMultipart = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const response = await fetch(`${API}${path}`, {
     ...options,
-    headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${token}`, ...options.headers },
+    headers: { ...(options.body && !isMultipart ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${token}`, ...options.headers },
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error || `Request failed (${response.status}).`);
@@ -25,6 +26,11 @@ function messageFor(code) {
     write_consent_required: 'The patient has not approved write access for this record category.',
     read_consent_required: 'The patient has not approved access to this record category.',
     patient_code_invalid_or_expired: 'That patient code has expired. Ask them to generate a new one.',
+    file_too_large: 'The report is larger than the 15 MB upload limit.',
+    unsupported_or_invalid_file: 'Choose a valid PDF, JPG, or PNG report.',
+    invalid_report_metadata: 'Check the report type, tags, and details, then try again.',
+    report_file_required: 'Choose a report file to upload.',
+    select_a_report_file: 'Choose a report file to upload.',
   };
   return messages[code] || code.replaceAll('_', ' ');
 }
@@ -203,32 +209,98 @@ function Records({ token, profile, run, setNotice }) {
   const [records, setRecords] = useState([]);
   const [approvedPatients, setApprovedPatients] = useState([]);
   const [selectedRecord, setSelectedRecord] = useState(null);
-  const [form, setForm] = useState({ patientAccountId: '', category: categories[0], title: '', content: '', amendmentReason: '' });
+  const [mode, setMode] = useState('file');
+  const [file, setFile] = useState(null);
+  const [tags, setTags] = useState('');
+  const [search, setSearch] = useState('');
+  const [form, setForm] = useState({ patientAccountId: '', category: categories[0], title: '', content: '', amendmentReason: '', testName: '', result: '', observedAt: '', notes: '' });
+  const provider = profile?.providerStatus === 'approved';
+  const filteredRecords = records.filter((record) => `${record.title} ${record.category} ${record.filename || ''} ${(record.tags || []).join(' ')} ${record.result || ''}`.toLowerCase().includes(search.trim().toLowerCase()));
   const refresh = useCallback(async () => { const r = await api(token, '/v1/records'); setRecords(r.records); }, [token]);
+
   useEffect(() => {
     refresh().catch(() => {});
-    if (profile?.providerStatus === 'approved') {
+    if (provider) {
       api(token, '/v1/access-requests').then((result) => setApprovedPatients(result.requests.filter((r) => r.providerAccountId === profile.id && r.status === 'approved' && new Date(r.expiresAt) > new Date()))).catch(() => {});
     }
-  }, [refresh, token, profile?.providerStatus, profile?.id]);
-  async function createRecord() {
-    const payload = { ...form, contentType: 'text/plain' };
-    if (!payload.patientAccountId) delete payload.patientAccountId;
-    if (selectedRecord) {
-      await api(token, `/v1/records/${selectedRecord.id}/amendments`, { method: 'POST', body: JSON.stringify(payload) });
-      setNotice('New encrypted record version added to the amendment history.');
+  }, [refresh, token, provider, profile?.id]);
+
+  async function submitRecord() {
+    if (mode === 'file') {
+      if (!file) throw new Error('select_a_report_file');
+      const formData = new FormData();
+      if (form.patientAccountId) formData.append('patientAccountId', form.patientAccountId);
+      formData.append('category', form.category);
+      formData.append('title', form.title);
+      formData.append('tags', JSON.stringify(tags.split(',').map((tag) => tag.trim()).filter(Boolean)));
+      formData.append('file', file, file.name);
+      for (const key of ['testName', 'result', 'observedAt', 'notes']) if (form[key]) formData.append(key, form[key]);
+      const endpoint = selectedRecord ? `/v1/records/${selectedRecord.id}/files` : '/v1/records/files';
+      await api(token, endpoint, { method: 'POST', body: formData });
+      setNotice(selectedRecord ? 'Report amendment uploaded as a new encrypted version.' : 'Report uploaded and encrypted. The patient has been notified.');
     } else {
-      await api(token, '/v1/records', { method: 'POST', body: JSON.stringify(payload) });
-      setNotice('Encrypted medical record added.');
+      const payload = { ...form, contentType: 'text/plain' };
+      if (!payload.patientAccountId) delete payload.patientAccountId;
+      const endpoint = selectedRecord ? `/v1/records/${selectedRecord.id}/amendments` : '/v1/records';
+      await api(token, endpoint, { method: 'POST', body: JSON.stringify(payload) });
+      setNotice(selectedRecord ? 'New encrypted record version added to the amendment history.' : 'Encrypted medical record added.');
     }
-    setSelectedRecord(null); setForm((f) => ({ ...f, title: '', content: '' })); await refresh();
+    setSelectedRecord(null);
+    setFile(null);
+    setTags('');
+    setForm((current) => ({ ...current, title: '', content: '', testName: '', result: '', observedAt: '', notes: '', amendmentReason: '' }));
+    await refresh();
   }
+
   async function viewRecord(record) {
+    if (record.contentType !== 'text/plain') {
+      const response = await fetch(`${API}/v1/records/${record.id}/file`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error((await response.json()).error || 'download_failed');
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = url; anchor.download = record.filename || 'medical-report'; anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return;
+    }
     const result = await api(token, `/v1/records/${record.id}/content`);
     window.alert(`${record.title} · version ${result.version}\n\n${result.content}`);
   }
-  const provider = profile?.providerStatus === 'approved';
-  return <div className="grid gap-5 lg:grid-cols-[.8fr_1.2fr]"><Card title={selectedRecord ? `Amend ${selectedRecord.title}` : 'Add a medical record'}><div className="space-y-3">{selectedRecord && <button onClick={() => setSelectedRecord(null)} className="text-xs text-cyan-300">Cancel amendment</button>}{provider && !selectedRecord && <label className="block text-sm text-slate-300">Patient (approved access only)<select value={form.patientAccountId} onChange={(e) => setForm({ ...form, patientAccountId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-xs text-white"><option value="">Choose patient</option>{approvedPatients.map((request) => <option key={request.id} value={request.patientAccountId}>Patient · {request.patientAccountId}</option>)}</select></label>}<label className="block text-sm text-slate-300">Category<select disabled={!!selectedRecord} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-white">{categories.map((c) => <option key={c}>{c}</option>)}</select></label><Field label="Record title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Annual check-up"/><label className="block text-sm text-slate-300">Record content<textarea value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} rows={6} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-sm text-white" placeholder="Enter record details. Content is encrypted before storage."/></label>{selectedRecord && <Field label="Amendment reason" value={form.amendmentReason} onChange={(e) => setForm({ ...form, amendmentReason: e.target.value })} placeholder="Describe the correction or update"/>}<button disabled={!form.title || !form.content || (provider && !selectedRecord && !form.patientAccountId)} onClick={() => run(createRecord)} className="btn-primary rounded-lg px-4 py-2.5">{selectedRecord ? 'Save new version' : 'Save encrypted record'}</button><p className="text-xs leading-5 text-slate-600">Record history is append-only: amendments create a new version and preserve prior versions.</p></div></Card><Card title="Your accessible records" action={<button onClick={() => run(refresh)} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">Refresh</button>}>{records.length ? <div className="space-y-2">{records.map((r) => <article key={r.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4"><button onClick={() => run(() => viewRecord(r))} className="block w-full text-left"><div className="flex items-center justify-between gap-2"><strong className="text-sm text-white">{r.title}</strong><span className="text-xs text-cyan-300">v{r.version}</span></div><div className="mt-1 text-xs text-slate-500">{r.category} · updated {new Date(r.updatedAt).toLocaleDateString()}</div></button><button onClick={() => { setSelectedRecord(r); setForm((f) => ({ ...f, patientAccountId: r.patientAccountId, category: r.category, title: r.title, content: '', amendmentReason: '' })); }} className="mt-2 text-xs text-cyan-300">Add amendment</button></article>)}</div> : <p className="text-sm text-slate-500">No records are available.</p>}</Card></div>;
+
+  function selectForAmendment(record) {
+    setSelectedRecord(record);
+    setMode(record.contentType === 'text/plain' ? 'text' : 'file');
+    setForm((current) => ({ ...current, patientAccountId: record.patientAccountId, category: record.category, title: record.title, content: '', amendmentReason: '' }));
+    setFile(null); setTags((record.tags || []).join(', '));
+  }
+
+  return <div className="grid gap-5 lg:grid-cols-[.9fr_1.1fr]">
+    <Card title={selectedRecord ? `Add version to ${selectedRecord.title}` : 'Add a medical record'}>
+      <div className="mb-4 flex gap-2"><button onClick={() => setMode('file')} className={`rounded-lg px-3 py-2 text-xs ${mode === 'file' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400'}`}>Upload report</button><button onClick={() => setMode('text')} className={`rounded-lg px-3 py-2 text-xs ${mode === 'text' ? 'bg-blue-600 text-white' : 'bg-slate-900 text-slate-400'}`}>Enter text</button></div>
+      {selectedRecord && <button onClick={() => setSelectedRecord(null)} className="mb-3 text-xs text-cyan-300">Cancel amendment</button>}
+      <div className="space-y-3">
+        {provider && !selectedRecord && <label className="block text-sm text-slate-300">Patient (approved access only)<select value={form.patientAccountId} onChange={(e) => setForm({ ...form, patientAccountId: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-xs text-white"><option value="">Choose patient</option>{approvedPatients.map((request) => <option key={request.id} value={request.patientAccountId}>Patient · {request.patientAccountId}</option>)}</select></label>}
+        <label className="block text-sm text-slate-300">Record type<select disabled={!!selectedRecord} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-white">{categories.map((category) => <option key={category}>{category}</option>)}</select></label>
+        <Field label="Report title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Malaria rapid test result"/>
+        {mode === 'file' ? <>
+          <label className="block text-sm text-slate-300">Report file<input type="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" onChange={(e) => setFile(e.target.files?.[0] || null)} className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-300 file:mr-3 file:rounded-md file:border-0 file:bg-blue-700 file:px-3 file:py-2 file:text-xs file:text-white"/><span className="mt-1 block text-xs text-slate-500">PDF, JPG, or PNG · up to 15 MB. LockA encrypts it before storage.</span></label>
+          <Field label="Tags (comma separated)" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="laboratory, malaria, positive"/>
+          <Field label="Test name" value={form.testName} onChange={(e) => setForm({ ...form, testName: e.target.value })} placeholder="Malaria rapid diagnostic test"/>
+          <Field label="Result summary" value={form.result} onChange={(e) => setForm({ ...form, result: e.target.value })} placeholder="Positive"/>
+          <Field label="Test date" type="date" value={form.observedAt} onChange={(e) => setForm({ ...form, observedAt: e.target.value })}/>
+          <label className="block text-sm text-slate-300">Notes<textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} rows={2} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-sm text-white" placeholder="Optional clinical context"/></label>
+        </> : <><label className="block text-sm text-slate-300">Record content<textarea value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} rows={5} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2.5 text-sm text-white" placeholder="Enter record details. Content is encrypted before storage."/></label>{selectedRecord && <Field label="Amendment reason" value={form.amendmentReason} onChange={(e) => setForm({ ...form, amendmentReason: e.target.value })} placeholder="Describe the correction or update"/>}</>}
+        <button disabled={!form.title || (mode === 'file' && (!file || !tags.trim())) || (mode === 'text' && !form.content) || (provider && !selectedRecord && !form.patientAccountId)} onClick={() => run(submitRecord)} className="btn-primary rounded-lg px-4 py-2.5">{selectedRecord ? 'Save new version' : mode === 'file' ? 'Upload encrypted report' : 'Save encrypted record'}</button>
+        <p className="text-xs leading-5 text-slate-600">Files are encrypted before storage. Tags and report details help patients find results; prior versions remain in the record history.</p>
+      </div>
+    </Card>
+    <Card title="Your accessible records" action={<button onClick={() => run(refresh)} className="btn-secondary rounded-lg px-3 py-1.5 text-xs">Refresh</button>}>
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find by title or tag" aria-label="Search medical records" className="mb-3 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-white"/>
+      {filteredRecords.length ? <div className="space-y-2">{filteredRecords.map((record) => <article key={record.id} className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+        <button onClick={() => run(() => viewRecord(record))} className="block w-full text-left"><div className="flex items-center justify-between gap-2"><strong className="text-sm text-white">{record.title}</strong><span className="text-xs text-cyan-300">v{record.version}</span></div><div className="mt-1 text-xs text-slate-500">{record.category} · {record.filename || 'Text record'} · {new Date(record.updatedAt).toLocaleDateString()}</div>{record.testName && <div className="mt-2 text-xs text-slate-400">Test: {record.testName}{record.observedAt ? ` · ${record.observedAt}` : ''}</div>}{record.result && <div className="mt-2 text-sm text-slate-300">Result: {record.result}</div>}{record.tags?.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{record.tags.map((tag) => <span key={tag} className="rounded-full bg-cyan-950/60 px-2 py-1 text-[10px] text-cyan-200">{tag}</span>)}</div>}</button>
+        <button onClick={() => selectForAmendment(record)} className="mt-2 text-xs text-cyan-300">Add report version</button>
+      </article>)}</div> : <p className="text-sm text-slate-500">No records are available.</p>}
+    </Card>
+  </div>;
 }
 
 function Admin({ token, run, setNotice }) {

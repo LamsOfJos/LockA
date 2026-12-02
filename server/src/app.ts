@@ -2,6 +2,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import multipart from '@fastify/multipart';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { corsOrigins, loadConfig, type AppConfig } from './config.js';
 import { createDatabase } from './db/pool.js';
@@ -43,6 +44,9 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
   await app.register(rateLimit, {
     max: 120,
     timeWindow: '1 minute',
+  });
+  await app.register(multipart, {
+    limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 12, parts: 13 },
   });
   await app.register(jwt, { secret: config.JWT_SECRET });
 
