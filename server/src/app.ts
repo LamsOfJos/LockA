@@ -7,6 +7,7 @@ import { corsOrigins, loadConfig, type AppConfig } from './config.js';
 import { createDatabase } from './db/pool.js';
 import { authRoutes } from './routes/auth.js';
 import { healthRoutes } from './routes/health.js';
+import { workflowRoutes } from './routes/workflows.js';
 import { buildServices } from './services/container.js';
 
 export async function buildApp(config: AppConfig = loadConfig()): Promise<FastifyInstance> {
@@ -55,6 +56,7 @@ export async function buildApp(config: AppConfig = loadConfig()): Promise<Fastif
 
   await app.register(healthRoutes);
   await app.register(authRoutes);
+  await app.register(workflowRoutes);
 
   app.setNotFoundHandler((_request, reply) => {
     reply.code(404).send({ error: 'not_found' });
