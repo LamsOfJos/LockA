@@ -28,6 +28,8 @@ function messageFor(code) {
     patient_code_invalid_or_expired: 'That patient code has expired. Ask them to generate a new one.',
     file_too_large: 'The report is larger than the 15 MB upload limit.',
     unsupported_or_invalid_file: 'Choose a valid PDF, JPG, or PNG report.',
+    malware_detected: 'The upload was rejected because the virus scanner detected a threat.',
+    virus_scanner_unavailable: 'The report could not be scanned. Please try again later.',
     invalid_report_metadata: 'Check the report type, tags, and details, then try again.',
     report_file_required: 'Choose a report file to upload.',
     select_a_report_file: 'Choose a report file to upload.',

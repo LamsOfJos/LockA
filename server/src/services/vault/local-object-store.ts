@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, normalize, resolve, sep } from 'node:path';
+import type { ObjectStore } from './object-store.js';
 
-export class LocalObjectStore {
+export class LocalObjectStore implements ObjectStore {
   private readonly root: string;
 
   constructor(root: string) {

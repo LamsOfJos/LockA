@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, extname } from 'node:path';
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { MalwareDetectedError } from '../services/security/virus-scanner.js';
 
 const providerApplicationSchema = z.object({
   fullName: z.string().trim().min(2).max(160),
@@ -112,6 +113,22 @@ async function hasAccess(app: Parameters<FastifyPluginAsync>[0], patientId: stri
     [patientId, providerId, category, write],
   );
   return Boolean(result.rowCount);
+}
+
+async function scanReport(app: Parameters<FastifyPluginAsync>[0], request: FastifyRequest, reply: FastifyReply, bytes: Buffer): Promise<boolean> {
+  try {
+    await app.services.virusScanner.scan(bytes);
+    return true;
+  } catch (error) {
+    if (error instanceof MalwareDetectedError) {
+      request.log.warn({ actorId: request.user.sub }, 'Rejected a report upload detected as malicious');
+      reply.code(422).send({ error: 'malware_detected' });
+      return false;
+    }
+    request.log.error({ err: error }, 'ClamAV scan failed; refusing report upload');
+    reply.code(503).send({ error: 'virus_scanner_unavailable' });
+    return false;
+  }
 }
 
 export const workflowRoutes: FastifyPluginAsync = async (app) => {
@@ -370,6 +387,7 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
     if (patientId !== authorId && (!await providerIsApproved(app, authorId) || !await hasAccess(app, patientId, authorId, parsed.metadata.category, true))) {
       return reply.code(403).send({ error: 'write_consent_required' });
     }
+    if (!await scanReport(app, request, reply, parsed.upload.bytes)) return reply;
     const metadata = {
       title: parsed.metadata.title,
       filename: parsed.upload.filename,
@@ -421,6 +439,7 @@ export const workflowRoutes: FastifyPluginAsync = async (app) => {
     if (record.patient_account_id !== authorId && (!await providerIsApproved(app, authorId) || !await hasAccess(app, record.patient_account_id, authorId, record.category, true))) {
       return reply.code(403).send({ error: 'write_consent_required' });
     }
+    if (!await scanReport(app, request, reply, parsed.upload.bytes)) return reply;
     const latest = await app.db!.query(`SELECT COALESCE(MAX(version_number), 0)::int AS version FROM medical_record_versions WHERE record_id = $1`, [recordId]);
     const version = Number(latest.rows[0].version) + 1;
     const metadata = {

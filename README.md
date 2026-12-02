@@ -41,9 +41,15 @@ The Vite client defaults to `http://localhost:5173` and the API to `http://local
 
 ## Production configuration
 
-Set `NODE_ENV=production`, `DATABASE_URL`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, a unique random `JWT_SECRET` of at least 32 characters, and a unique 32-byte hex `VAULT_MASTER_KEY`. The server refuses production startup when required secrets are missing or the development placeholders are used. Never commit production secrets or put them in client variables.
+Set `NODE_ENV=production`, `DATABASE_URL`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, and a unique random `JWT_SECRET` of at least 32 characters. The server refuses production startup when required secrets are missing or development-only vault/scanner settings are selected. Never commit production secrets or put them in client variables.
 
-Run `npm run db:migrate` before deploying the API. Set `CORS_ORIGIN` to the deployed frontend origin. Keep `VAULT_LOCAL_PATH` on a durable, access-controlled encrypted volume and back up both the vault data and its master key. The current vault adapter is local filesystem storage with AES-256-GCM envelope encryption. Before handling real medical records at scale, replace it with a durable managed object store and managed key service, add malware scanning for uploads, and validate backups and recovery.
+For production, set `VAULT_STORAGE_DRIVER=s3`, `VAULT_S3_BUCKET`, and `VAULT_S3_REGION`; set `VAULT_KEY_PROVIDER=aws-kms` and `AWS_KMS_KEY_ID`; and set `MALWARE_SCANNER_DRIVER=clamav` and `CLAMAV_HOST`. Set `AWS_KMS_REGION` if the key is in another region. Prefer an instance/task IAM role. If S3 credentials are used, keep both keys in the deployment secret store. Production startup refuses local-only storage, local keys, or a disabled/unconfigured scanner.
+
+Use a private S3 bucket with public access blocked, versioning enabled, and a bucket policy requiring TLS. Grant the app role only `s3:GetObject` and `s3:PutObject` for the vault prefix plus `kms:GenerateDataKey` and `kms:Decrypt` on the symmetric KMS key. The app encrypts every object with a random AES-256-GCM data key wrapped by AWS KMS, then sends the ciphertext to S3, which also applies S3-managed AES-256 server-side encryption.
+
+ClamAV must run on the same host or an isolated private network/VPC. Its TCP protocol does not encrypt or authenticate clients, so never expose port 3310 to the public internet. The app uses ClamAV `INSTREAM` to scan uploaded bytes before encryption or storage; if scanning is unavailable, uploads are rejected. ClamAV needs substantial memory for its signature database. The repository includes `docker-compose.clamav.yml` for local development; for production, run the daemon as a private service with persistent signature data and sufficient memory.
+
+Run `npm run db:migrate` before deploying the API. Before switching a deployment with existing local-vault records, pause API writes, back up the local vault and database, keep the old key as `LEGACY_VAULT_MASTER_KEY`, configure S3/KMS, and run `npm run vault:migrate:s3`. The migration re-encrypts referenced local objects with KMS and updates their database pointers. Keep the original vault and legacy key until you verify migrated records and backups.
 
 Pi Mainnet registration is selected for this app. Pi Developer registration and domain verification could not be completed from this environment because the Pi Developers MCP endpoint was unavailable. Production registration requires Pi Developer authorization and a public HTTPS deployment.
 

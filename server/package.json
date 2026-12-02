@@ -11,9 +11,12 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
-    "db:migrate": "tsx src/db/migrate.ts"
+    "db:migrate": "tsx src/db/migrate.ts",
+    "vault:migrate:s3": "tsx src/db/migrate-vault-to-s3.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-kms": "^3.1183.0",
+    "@aws-sdk/client-s3": "^3.1183.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.0",
     "@fastify/jwt": "^10.2.7",

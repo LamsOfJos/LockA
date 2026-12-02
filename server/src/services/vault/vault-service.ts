@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { KeyProvider } from '../keys/key-provider.js';
-import type { LocalObjectStore } from './local-object-store.js';
+import type { ObjectStore } from './object-store.js';
 
 export interface StoreObjectInput {
   passportId: string;
@@ -36,15 +36,11 @@ interface SerializedPayload {
 export class VaultService {
   constructor(
     private readonly keyProvider: KeyProvider,
-    private readonly objectStore: LocalObjectStore,
+    private readonly objectStore: ObjectStore,
   ) {}
 
   async store(input: StoreObjectInput): Promise<VaultObjectMetadata> {
-    const objectKey = [
-      input.passportId,
-      input.recordId ?? 'unassigned',
-      randomUUID(),
-    ].join('/');
+    const objectKey = randomUUID();
     const encrypted = await this.keyProvider.encrypt(input.bytes);
     const payload: SerializedPayload = {
       contentType: input.contentType,
