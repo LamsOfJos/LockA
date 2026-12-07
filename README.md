@@ -53,6 +53,34 @@ Run `npm run db:migrate` before deploying the API. Before switching a deployment
 
 Pi Mainnet registration is selected for this app. Pi Developer registration and domain verification could not be completed from this environment because the Pi Developers MCP endpoint was unavailable. Production registration requires Pi Developer authorization and a public HTTPS deployment.
 
+## Hackathon demo deployment
+
+For a synthetic-data demo, the frontend can run on Vercel and the API plus ClamAV can run as containers on one x86_64 EC2 host. The current `clamav/clamav:stable` image is published for AMD64, so use an x86_64 host unless you build and maintain a separate ARM64 ClamAV image. PostgreSQL remains on a private, single-AZ RDS instance and medical-file objects use a private S3 bucket with KMS encryption. This is a lower-cost, single-host demo topology, not a highly available production design; do not use it for real patient records.
+
+The checked AWS public-price estimate for `eu-north-1` is about $64.98/month before log ingestion, internet data transfer, S3 requests, backup growth, and other usage: one `t3.medium` EC2 host, 20 GB gp3 EC2 storage, one in-use public IPv4 address, one `db.t4g.small` Single-AZ PostgreSQL instance with 20 GB gp3, one customer-managed KMS key, one Secrets Manager secret, and an assumed 10 GB of S3 Standard storage. Prices and workload needs can change; use the [AWS Pricing Calculator](https://calculator.aws/) before creating resources. The smaller `t3.small` EC2 host has only 2 GiB RAM and is not recommended for running both the API and ClamAV. For a strict spend ceiling, use standard CPU credit mode and monitor performance; T3 unlimited-mode surplus CPU credits can add charges.
+
+### Frontend on Vercel
+
+Create a Vercel project with the `client` directory as its root. Set `VITE_API_URL` to the HTTPS API origin, for example `https://api.your-domain.example`, then deploy. `client/vercel.json` sets the Vite build output and SPA fallback. Register the frontend's public HTTPS domain with Pi Developers; Pi Mainnet sign-in does not require the API itself to be hosted on AWS.
+
+### Demo API on EC2
+
+1. Use an x86_64 EC2 host with an instance profile. Keep SSH closed and use Systems Manager Session Manager for administration. Allow inbound TCP 80/443 to the host for Caddy's HTTPS endpoint; do not publish API port 4000 or ClamAV port 3310 to the host or internet. Configure the instance's IMDSv2 response hop limit for container credential access, and scope the instance role to the required S3 bucket prefix, KMS key, and Systems Manager actions.
+2. Put RDS in private subnets in a DB subnet group spanning at least two Availability Zones, even though this demo database is Single-AZ. Its security group should allow TCP 5432 only from the EC2 app security group. Keep public access disabled and require TLS for PostgreSQL connections.
+3. Point an API DNS name to the EC2 public IP and allow ports 80/443 so Caddy can provision and renew HTTPS certificates. Use a reserved public IP if the API DNS record must stay stable across host replacement.
+4. On the host, install Docker Engine and the Compose plugin, copy the server directory, and create `server/.env` from `.env.example`. Set production values for `DATABASE_URL` (use the private RDS endpoint and `sslmode=require`), `JWT_SECRET`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, `CORS_ORIGIN`, `API_DOMAIN`, `VAULT_S3_BUCKET`, `VAULT_S3_REGION=eu-north-1`, `AWS_KMS_KEY_ID`, and `AWS_KMS_REGION=eu-north-1`. Use the EC2 role for AWS access instead of static AWS keys. Keep `.env` out of source control and restrict it to the service operator (for example, file mode `0600`).
+5. From `server/`, build the containers, apply the database migrations, and start the demo stack:
+
+   ```sh
+   docker compose -f docker-compose.demo.yml build
+   docker compose -f docker-compose.demo.yml run --rm api npm run db:migrate
+   docker compose -f docker-compose.demo.yml up -d
+   ```
+
+6. Set Vercel's `VITE_API_URL` to the API HTTPS origin and set the API's `CORS_ORIGIN` to the exact Vercel frontend origin(s). Verify the API at `https://<API_DOMAIN>/health` and test Pi sign-in from the registered frontend domain in Pi Browser.
+
+The single EC2 host and Single-AZ database are single points of failure. Keep the demo on synthetic data, monitor AWS Settings for spend, and delete or stop resources when they are no longer needed; stopping EC2 does not stop RDS, storage, or all networking charges.
+
 ## Pi payments and tips
 
 Automated user-to-user tips are disabled in the Production app. Pi's user-to-app payment flow charges the app, while app-to-user payouts are currently limited to Testnet in Pi's payment guidance. Do not simulate direct tips through an app wallet. Revisit payouts after Pi enables and LockA validates the required Mainnet flow. The Production UI states this limitation.
