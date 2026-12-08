@@ -12,6 +12,7 @@ const schema = z.object({
   PORT: z.coerce.number().int().positive().default(4000),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   DATABASE_URL: optionalString,
+  DATABASE_SECRET_ARN: optionalString,
   JWT_SECRET: z
     .string()
     .min(32)

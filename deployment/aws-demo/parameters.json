@@ -1,0 +1,46 @@
+[
+  {
+    "ParameterKey": "AvailabilityZoneA",
+    "ParameterValue": "eu-north-1a"
+  },
+  {
+    "ParameterKey": "AvailabilityZoneB",
+    "ParameterValue": "eu-north-1b"
+  },
+  {
+    "ParameterKey": "VpcCidr",
+    "ParameterValue": "10.40.0.0/16"
+  },
+  {
+    "ParameterKey": "PublicSubnetCidr",
+    "ParameterValue": "10.40.1.0/24"
+  },
+  {
+    "ParameterKey": "PrivateSubnetACidr",
+    "ParameterValue": "10.40.11.0/24"
+  },
+  {
+    "ParameterKey": "PrivateSubnetBCidr",
+    "ParameterValue": "10.40.12.0/24"
+  },
+  {
+    "ParameterKey": "AppInstanceType",
+    "ParameterValue": "t3.medium"
+  },
+  {
+    "ParameterKey": "DatabaseInstanceClass",
+    "ParameterValue": "db.t4g.small"
+  },
+  {
+    "ParameterKey": "DatabaseName",
+    "ParameterValue": "locka"
+  },
+  {
+    "ParameterKey": "DatabaseMasterUsername",
+    "ParameterValue": "locka_owner"
+  },
+  {
+    "ParameterKey": "VaultPrefix",
+    "ParameterValue": "locka-vault"
+  }
+]

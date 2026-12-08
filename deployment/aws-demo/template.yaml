@@ -1,0 +1,664 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: LockA hackathon demo infrastructure — a cost-conscious single-host API with private, encrypted data services.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@v3
+  com.aws.cloudformation.Context:
+    arch: Vercel frontend, public EC2 API and ClamAV host, private Single-AZ PostgreSQL, encrypted private S3 vault.
+    must:
+      - Deploy only in the project-selected Region, eu-north-1.
+      - Use synthetic demo data only; this single-host design is not production-ready.
+      - Keep PostgreSQL private and allow port 5432 only from the API security group.
+      - Do not create a NAT gateway.
+    ref:
+      - at: ../../README.md
+        has: LockA architecture, demo topology, data handling, and Vercel deployment
+        scope: project
+      - at: README.md
+        has: deployment prerequisites, parameters, verification, and teardown
+        scope: stack
+Parameters:
+  AvailabilityZoneA:
+    Type: String
+    Default: eu-north-1a
+    AllowedPattern: ^eu-north-1[a-z]$
+    Description: First Availability Zone used for the public and private subnets.
+  AvailabilityZoneB:
+    Type: String
+    Default: eu-north-1b
+    AllowedPattern: ^eu-north-1[a-z]$
+    Description: A different Availability Zone used for the second private subnet.
+  VpcCidr:
+    Type: String
+    Default: 10.40.0.0/16
+    AllowedPattern: ^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$
+    Description: Non-overlapping IPv4 range for the dedicated demo VPC.
+  PublicSubnetCidr:
+    Type: String
+    Default: 10.40.1.0/24
+    AllowedPattern: ^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$
+    Description: Public subnet for the EC2 API host.
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.40.11.0/24
+    AllowedPattern: ^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$
+    Description: Private database subnet in Availability Zone A.
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.40.12.0/24
+    AllowedPattern: ^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])$
+    Description: Private database subnet in Availability Zone B.
+  AppInstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues:
+      - t3.medium
+    Description: x86_64 instance sized for both the API and ClamAV demo containers.
+  DatabaseInstanceClass:
+    Type: String
+    Default: db.t4g.small
+    AllowedPattern: ^db\.[a-z0-9.]+$
+    Description: Single-AZ PostgreSQL instance class; the deploy script checks regional availability.
+  DatabaseIdentifier:
+    Type: String
+    AllowedPattern: ^[a-z][a-z0-9-]{0,62}$
+    Description: Lowercase RDS identifier derived by deploy.sh from the stack name.
+  DatabaseName:
+    Type: String
+    Default: locka
+    AllowedPattern: ^[a-z][a-z0-9_]{0,62}$
+    Description: Initial PostgreSQL database name.
+  DatabaseMasterUsername:
+    Type: String
+    Default: locka_owner
+    AllowedPattern: ^[a-z][a-z0-9_]{0,62}$
+    Description: Non-default RDS master username. RDS generates and manages its password in Secrets Manager.
+  PostgreSQLMajorVersion:
+    Type: String
+    AllowedPattern: ^[0-9]{1,2}$
+    Description: Derived by deploy.sh from the latest currently available PostgreSQL engine version.
+  PostgreSQLVersion:
+    Type: String
+    AllowedPattern: ^[0-9]+(\.[0-9]+)?$
+    Description: Resolved at deployment time from the latest available PostgreSQL engine version in eu-north-1.
+  VaultPrefix:
+    Type: String
+    Default: locka-vault
+    AllowedPattern: ^[A-Za-z0-9/_-]+$
+    Description: S3 object prefix available to the API role.
+  GenerationModel:
+    Type: String
+    AllowedPattern: ^[A-Za-z0-9._:/-]{1,128}$
+    Description: Model identifier used for the RDS skill attribution tag.
+Rules:
+  DeployOnlyInSelectedRegion:
+    Assertions:
+      - Assert: !Equals
+          - !Ref AWS::Region
+          - eu-north-1
+        AssertDescription: Deploy this demo only in the project's selected Region, eu-north-1.
+Resources:
+  EncryptionKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Dedicated symmetric single-Region key for database and vault encryption, with CloudWatch Logs access constrained to the database log group.
+        must:
+          - Keep this key enabled while any retained database, bucket, or log data depends on it.
+        mutable: review-required
+        mutability:
+          KeyPolicy: must-never-change
+          PendingWindowInDays: must-never-change
+    Properties:
+      Description: !Sub Customer-managed encryption key for ${AWS::StackName} demo data and database logs
+      EnableKeyRotation: true
+      KeySpec: SYMMETRIC_DEFAULT
+      KeyUsage: ENCRYPT_DECRYPT
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableAccountIAMDelegation
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+          - Sid: AllowDatabaseLogEncryption
+            Effect: Allow
+            Principal:
+              Service: !Sub logs.${AWS::Region}.amazonaws.com
+            Action:
+              - kms:Encrypt*
+              - kms:Decrypt*
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:Describe*
+            Resource: '*'
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/rds/instance/${DatabaseIdentifier}/postgresql
+  EncryptionKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/${AWS::StackName}
+      TargetKeyId: !Ref EncryptionKey
+
+  DemoVpc:
+    Type: AWS::EC2::VPC
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Isolates the API and data services from default VPC configuration.
+        must:
+          - Keep the private database subnets separate from the public route table.
+        mutable: change-with-constraints
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-vpc
+        - Key: Environment
+          Value: demo
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-igw
+  VpcInternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref DemoVpc
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZoneA
+      CidrBlock: !Ref PublicSubnetCidr
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-public
+        - Key: Network
+          Value: public
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZoneA
+      CidrBlock: !Ref PrivateSubnetACidr
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-private-a
+        - Key: Network
+          Value: private
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZoneB
+      CidrBlock: !Ref PrivateSubnetBCidr
+      MapPublicIpOnLaunch: false
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-private-b
+        - Key: Network
+          Value: private
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-public
+  PublicInternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VpcInternetGatewayAttachment
+    Metadata:
+      guard:
+        SuppressedRules:
+          - NO_UNRESTRICTED_ROUTE_TO_IGW
+      com.aws.cloudformation.Context:
+        why: This default route is required for the single public subnet that serves the API host; the database subnets have no internet route.
+        must:
+          - Never associate this route table with a database subnet.
+        mutable: must-never-change
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref PublicRouteTable
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet
+  PrivateRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-private-a
+  PrivateRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref DemoVpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-private-b
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableA
+      SubnetId: !Ref PrivateSubnetA
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableB
+      SubnetId: !Ref PrivateSubnetB
+
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Public Caddy endpoint for the Vercel frontend; outbound access is limited to web services and the database port.
+        must:
+          - Permit public ingress only on TCP 80 and 443.
+          - Never expose API port 4000, ClamAV port 3310, or SSH.
+        mutable: review-required
+        mutability:
+          SecurityGroupIngress: must-never-change
+    Properties:
+      GroupDescription: Public HTTP/HTTPS endpoint for the LockA demo API
+      VpcId: !Ref DemoVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-app
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Isolates PostgreSQL from the internet; the separate ingress resource references only the API security group.
+        must:
+          - Allow inbound PostgreSQL only from AppSecurityGroup.
+          - Keep all database subnets private with no internet or NAT route.
+        mutable: must-never-change
+    Properties:
+      GroupDescription: Private PostgreSQL security group
+      VpcId: !Ref DemoVpc
+      SecurityGroupEgress: []
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-database
+  DatabaseIngressFromApp:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      Description: PostgreSQL from the demo API host only
+      GroupId: !Ref DatabaseSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref AppSecurityGroup
+  AppEgressToDatabase:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      Description: PostgreSQL from the demo API host to the database
+      GroupId: !Ref AppSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !Ref DatabaseSecurityGroup
+
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Satisfies RDS subnet-group placement across two Availability Zones while keeping both subnets isolated from internet routes.
+        must:
+          - Include both private subnets in different Availability Zones.
+        mutable: change-with-constraints
+    Properties:
+      DBSubnetGroupDescription: !Sub Private database subnets for ${AWS::StackName}
+      SubnetIds:
+        - !Ref PrivateSubnetA
+        - !Ref PrivateSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-database
+  DatabaseLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub /aws/rds/instance/${DatabaseIdentifier}/postgresql
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+      RetentionInDays: 7
+      Tags:
+        - Key: Environment
+          Value: demo
+  DatabaseParameterGroup:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: !Sub Require TLS for ${AWS::StackName} PostgreSQL
+      Family: !Sub postgres${PostgreSQLMajorVersion}
+      Parameters:
+        rds.force_ssl: '1'
+      Tags:
+        - Key: Environment
+          Value: demo
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn:
+      - DatabaseLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Single-AZ PostgreSQL is the explicit cost trade-off for a synthetic-data hackathon demo; the database remains encrypted, private, monitored, and TLS-only.
+        must:
+          - Keep public access disabled.
+          - Preserve encryption, TLS, seven-day backups, and deletion protection.
+          - Keep RDS skill attribution tags.
+        mutable: review-required
+        mutability:
+          MultiAZ: must-never-change
+          PubliclyAccessible: must-never-change
+          StorageEncrypted: must-never-change
+          DeletionProtection: must-never-change
+    Properties:
+      DBInstanceIdentifier: !Ref DatabaseIdentifier
+      DBName: !Ref DatabaseName
+      Engine: postgres
+      EngineVersion: !Ref PostgreSQLVersion
+      DBInstanceClass: !Ref DatabaseInstanceClass
+      AllocatedStorage: 20
+      StorageType: gp3
+      StorageEncrypted: true
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 7
+      CopyTagsToSnapshot: true
+      DeletionProtection: true
+      ManageMasterUserPassword: true
+      MasterUserSecret:
+        KmsKeyId: !GetAtt EncryptionKey.Arn
+      MasterUsername: !Ref DatabaseMasterUsername
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      DBParameterGroupName: !Ref DatabaseParameterGroup
+      VPCSecurityGroups:
+        - !Ref DatabaseSecurityGroup
+      EnableCloudwatchLogsExports:
+        - postgresql
+      EnablePerformanceInsights: true
+      PerformanceInsightsRetentionPeriod: 7
+      PerformanceInsightsKMSKeyId: !GetAtt EncryptionKey.Arn
+      AutoMinorVersionUpgrade: true
+      Tags:
+        - Key: created_by
+          Value: rds-oss-skill
+        - Key: generation_model
+          Value: !Ref GenerationModel
+        - Key: Environment
+          Value: demo
+
+  VaultBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      guard:
+        SuppressedRules:
+          - S3_BUCKET_LOGGING_ENABLED
+      com.aws.cloudformation.Context:
+        why: Stores encrypted LockA vault objects with both application-layer KMS envelope encryption and S3 default encryption; S3 access logging is omitted from this synthetic-data demo to limit cost and retained request metadata.
+        must:
+          - Block all public access and require TLS.
+          - Keep versioning and KMS encryption enabled.
+          - Retain the bucket until its objects and encryption key are explicitly cleaned up.
+        mutable: review-required
+        mutability:
+          PublicAccessBlockConfiguration: must-never-change
+          BucketEncryption: must-never-change
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt EncryptionKey.Arn
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      Tags:
+        - Key: Environment
+          Value: demo
+        - Key: DataClassification
+          Value: synthetic-demo
+  VaultBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref VaultBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt VaultBucket.Arn
+              - !Sub ${VaultBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  ApiHostRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Supplies short-lived instance credentials for Systems Manager, the narrowly scoped encrypted vault, and RDS-managed password retrieval.
+        must:
+          - Do not create or distribute long-lived AWS access keys.
+          - Keep data access limited to this bucket prefix, key, and database secret.
+        mutable: review-required
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Environment
+          Value: demo
+  ApiHostDataPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Grants the EC2 role only the vault-prefix, vault-key, and database-secret actions required by the demo API.
+        must:
+          - Do not grant wildcard data actions or unrelated secret access.
+        mutable: review-required
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: VaultObjects
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+            Resource: !Sub ${VaultBucket.Arn}/${VaultPrefix}/*
+          - Sid: VaultKey
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey
+            Resource: !GetAtt EncryptionKey.Arn
+          - Sid: DatabasePassword
+            Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !GetAtt Database.MasterUserSecret.SecretArn
+      Roles:
+        - !Ref ApiHostRole
+  ApiHostInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    DependsOn: ApiHostDataPolicy
+    Properties:
+      Roles:
+        - !Ref ApiHostRole
+  ApiHost:
+    Type: AWS::EC2::Instance
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Runs the x86_64 API and ClamAV demo containers in a public subnet; a fixed Elastic IP supports stable DNS without an internet-facing load balancer.
+        must:
+          - Require IMDSv2 and keep inbound access limited to ports 80 and 443.
+          - Keep API port 4000 and ClamAV port 3310 container-only.
+        mutable: review-required
+        mutability:
+          MetadataOptions: must-never-change
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      InstanceType: !Ref AppInstanceType
+      IamInstanceProfile: !Ref ApiHostInstanceProfile
+      EbsOptimized: true
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref AppSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            DeleteOnTermination: true
+            Encrypted: true
+            KmsKeyId: !GetAtt EncryptionKey.Arn
+            VolumeSize: 20
+            VolumeType: gp3
+      CreditSpecification:
+        CPUCredits: standard
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-api
+        - Key: Environment
+          Value: demo
+  ApiElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-api
+        - Key: Environment
+          Value: demo
+  ApiElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ApiElasticIp.AllocationId
+      InstanceId: !Ref ApiHost
+
+Outputs:
+  Region:
+    Description: Region in which the stack was created.
+    Value: !Ref AWS::Region
+  VpcId:
+    Description: ID of the dedicated demo VPC.
+    Value: !Ref DemoVpc
+  PublicSubnetId:
+    Description: Public EC2 subnet ID.
+    Value: !Ref PublicSubnet
+  PrivateSubnetAId:
+    Description: First isolated RDS subnet ID.
+    Value: !Ref PrivateSubnetA
+  PrivateSubnetBId:
+    Description: Second isolated RDS subnet ID.
+    Value: !Ref PrivateSubnetB
+  AppSecurityGroupId:
+    Description: API host security group ID.
+    Value: !Ref AppSecurityGroup
+  DatabaseSecurityGroupId:
+    Description: Private database security group ID.
+    Value: !Ref DatabaseSecurityGroup
+  DatabaseSubnetGroupName:
+    Description: RDS subnet group name.
+    Value: !Ref DatabaseSubnetGroup
+  DatabaseInstanceIdentifier:
+    Description: RDS instance identifier.
+    Value: !Ref Database
+  DatabaseInstanceClass:
+    Description: RDS instance class selected for this demo.
+    Value: !Ref DatabaseInstanceClass
+  DatabaseParameterGroupName:
+    Description: PostgreSQL parameter group that enforces TLS.
+    Value: !Ref DatabaseParameterGroup
+  DatabaseEndpointAddress:
+    Description: Private RDS endpoint address.
+    Value: !GetAtt Database.Endpoint.Address
+  DatabaseEndpointPort:
+    Description: PostgreSQL endpoint port.
+    Value: !GetAtt Database.Endpoint.Port
+  DatabaseName:
+    Description: Initial PostgreSQL database name.
+    Value: !Ref DatabaseName
+  DatabaseMasterUsername:
+    Description: RDS-managed master username; use only for administration and migrations.
+    Value: !Ref DatabaseMasterUsername
+  DatabaseSecretArn:
+    Description: ARN of the RDS-managed Secrets Manager database password.
+    Value: !GetAtt Database.MasterUserSecret.SecretArn
+  KmsKeyArn:
+    Description: Customer-managed key ARN for database, vault, and logs.
+    Value: !GetAtt EncryptionKey.Arn
+  VaultBucketName:
+    Description: Private, versioned S3 vault bucket name.
+    Value: !Ref VaultBucket
+  VaultPrefix:
+    Description: Object prefix granted to the API host role.
+    Value: !Ref VaultPrefix
+  ApiInstanceId:
+    Description: EC2 API host instance ID.
+    Value: !Ref ApiHost
+  ApiPublicIp:
+    Description: Static Elastic IP to use for the API DNS record.
+    Value: !Ref ApiElasticIp

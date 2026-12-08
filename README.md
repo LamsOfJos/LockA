@@ -45,7 +45,7 @@ Set `NODE_ENV=production`, `DATABASE_URL`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API
 
 For production, set `VAULT_STORAGE_DRIVER=s3`, `VAULT_S3_BUCKET`, and `VAULT_S3_REGION`; set `VAULT_KEY_PROVIDER=aws-kms` and `AWS_KMS_KEY_ID`; and set `MALWARE_SCANNER_DRIVER=clamav` and `CLAMAV_HOST`. Set `AWS_KMS_REGION` if the key is in another region. Prefer an instance/task IAM role. If S3 credentials are used, keep both keys in the deployment secret store. Production startup refuses local-only storage, local keys, or a disabled/unconfigured scanner.
 
-Use a private S3 bucket with public access blocked, versioning enabled, and a bucket policy requiring TLS. Grant the app role only `s3:GetObject` and `s3:PutObject` for the vault prefix plus `kms:GenerateDataKey` and `kms:Decrypt` on the symmetric KMS key. The app encrypts every object with a random AES-256-GCM data key wrapped by AWS KMS, then sends the ciphertext to S3, which also applies S3-managed AES-256 server-side encryption.
+Use a private S3 bucket with public access blocked, versioning enabled, and a bucket policy requiring TLS. Grant the app role only `s3:GetObject` and `s3:PutObject` for the vault prefix plus `kms:GenerateDataKey` and `kms:Decrypt` on the symmetric KMS key. The app encrypts every object with a random AES-256-GCM data key wrapped by AWS KMS, then sends the ciphertext to S3, which also applies default KMS server-side encryption.
 
 ClamAV must run on the same host or an isolated private network/VPC. Its TCP protocol does not encrypt or authenticate clients, so never expose port 3310 to the public internet. The app uses ClamAV `INSTREAM` to scan uploaded bytes before encryption or storage; if scanning is unavailable, uploads are rejected. ClamAV needs substantial memory for its signature database. The repository includes `docker-compose.clamav.yml` for local development; for production, run the daemon as a private service with persistent signature data and sufficient memory.
 
@@ -65,15 +65,17 @@ Create a Vercel project with the `client` directory as its root. Set `VITE_API_U
 
 ### Demo API on EC2
 
+The CloudFormation package for this demo is in [`deployment/aws-demo/`](./deployment/aws-demo/README.md). It provisions the network, EC2 host, private PostgreSQL, KMS key, and private S3 bucket; no resources are created until you explicitly run its deployment script.
+
 1. Use an x86_64 EC2 host with an instance profile. Keep SSH closed and use Systems Manager Session Manager for administration. Allow inbound TCP 80/443 to the host for Caddy's HTTPS endpoint; do not publish API port 4000 or ClamAV port 3310 to the host or internet. Configure the instance's IMDSv2 response hop limit for container credential access, and scope the instance role to the required S3 bucket prefix, KMS key, and Systems Manager actions.
 2. Put RDS in private subnets in a DB subnet group spanning at least two Availability Zones, even though this demo database is Single-AZ. Its security group should allow TCP 5432 only from the EC2 app security group. Keep public access disabled and require TLS for PostgreSQL connections.
 3. Point an API DNS name to the EC2 public IP and allow ports 80/443 so Caddy can provision and renew HTTPS certificates. Use a reserved public IP if the API DNS record must stay stable across host replacement.
-4. On the host, install Docker Engine and the Compose plugin, copy the server directory, and create `server/.env` from `.env.example`. Set production values for `DATABASE_URL` (use the private RDS endpoint and `sslmode=require`), `JWT_SECRET`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, `CORS_ORIGIN`, `API_DOMAIN`, `VAULT_S3_BUCKET`, `VAULT_S3_REGION=eu-north-1`, `AWS_KMS_KEY_ID`, and `AWS_KMS_REGION=eu-north-1`. Use the EC2 role for AWS access instead of static AWS keys. Keep `.env` out of source control and restrict it to the service operator (for example, file mode `0600`).
+4. On the host, install Docker Engine and the Compose plugin, copy the server directory, and create `server/.env` from `.env.example`. Set production values for `DATABASE_URL` (use the private RDS endpoint, the generated master username, and `sslmode=require`; omit the password), `DATABASE_SECRET_ARN` (the RDS-managed secret ARN), `JWT_SECRET`, `BOOTSTRAP_ADMIN_PI_UID`, `RESEND_API_KEY`, `EMAIL_FROM`, `CORS_ORIGIN`, `API_DOMAIN`, `VAULT_S3_BUCKET`, `VAULT_S3_REGION=eu-north-1`, `AWS_KMS_KEY_ID`, and `AWS_KMS_REGION=eu-north-1`. The API retrieves the current database password from Secrets Manager when it opens a connection, so RDS password rotation does not leave a stale password in `.env`. Use the EC2 role for AWS access instead of static AWS keys. Keep `.env` out of source control and restrict it to the service operator (for example, file mode `0600`).
 5. From `server/`, build the containers, apply the database migrations, and start the demo stack:
 
    ```sh
    docker compose -f docker-compose.demo.yml build
-   docker compose -f docker-compose.demo.yml run --rm api npm run db:migrate
+   docker compose -f docker-compose.demo.yml run --rm api node dist/db/migrate.js
    docker compose -f docker-compose.demo.yml up -d
    ```
 
